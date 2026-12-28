@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.109"
+VERSION = "0.9.33.110"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -575,11 +575,13 @@ ICONS={
 'security':'M12 2L21 6V11Q21 18 12 22Q3 18 3 11V6Z M8 12L11 15L16 9',
 'status':'M2 12H7L10 4L14 20L17 12H22'}
 SECTIONS['maintenance']=('Maintenance','Offline updates and recovery')
+SECTIONS['profile']=('My account','Change your password')
+ICONS['profile']=ICONS['accounts']
 ICONS['maintenance']='M4 5h16v6H4z M4 14h16v6H4z M7 8h2 M7 17h2'
 def navigation(title,user):
     nav=BRAND
-    for key in ('preview','playback','database','people','events','import','accounts','email','display','time','network','security','maintenance','status'):
-        if user['role']!='Admin' and key not in ('preview','database','events','import'):continue
+    for key in ('preview','playback','database','people','events','import','accounts','email','display','time','network','security','maintenance','status','profile'):
+        if key not in allowed_sections(user):continue
         if key in ('preview','accounts'):nav+='<small>'+('Library' if key=='preview' else 'Settings')+'</small>'
         label=SECTIONS[key][0]
         active=' class="active" aria-current="page"' if title==label else ''
@@ -645,11 +647,33 @@ def current_user(request:Request,c: HTTPBasicCredentials=Depends(auth)):
         raise HTTPException(401,'Please sign in')
     if dict(user).get('must_change') and getattr(request.url,'path','').startswith('/api/') and request.url.path!='/api/password':
         raise HTTPException(403,'Change your temporary password before using PhotoView.')
+    if user['role']!='Admin' and request.url.path.startswith(('/api/network/','/api/time/','/api/security/','/api/email/','/api/activity/','/api/log-','/api/maintenance/','/api/users','/api/display/diagnostics','/api/display/mirror')):
+        raise HTTPException(403,'Admin access required')
     request.state.photo_user=user['username']
     return dict(user)
 def require_admin(u=Depends(current_user)):
     if u['role']!='Admin': raise HTTPException(403,'Admin access required')
     return u
+
+def can_manage_media(user):
+    return user.get('role') in ('Admin','Photo manager')
+
+
+def require_media_manager(u=Depends(current_user)):
+    if not can_manage_media(u):raise HTTPException(403,'Photo manager or Admin access required')
+    return u
+
+
+def minimum_password_length(user):
+    return 12 if user.get('role','Admin')=='Admin' else 6
+
+
+def allowed_sections(user):
+    if user.get('role')=='Admin':return set(SECTIONS)
+    pages={'preview','database','events','import','profile'}
+    if can_manage_media(user):pages.add('playback')
+    return pages
+
 
 @app.post('/api/maintenance/restart')
 def restart_application(req:Request,u=Depends(require_admin)):
@@ -770,7 +794,7 @@ BULK_MOVE_HTML=r'''<style>.media-grid .media-entry input.bulk-move-check{positio
 
 def page(title,content,user):
     if LOW_MEMORY:content='<p role="note">Pi 3 lightweight mode: photos display at up to 1280 × 720. Face scanning and HEIC/MOV conversion are disabled. Use JPEG photos and H.264 MP4 videos (720p recommended).</p>'+content
-    if user.get('role')=='Admin':content+=AUTO_SAVE_SCRIPT+SETTINGS_AUTO_SAVE_SCRIPT
+    if can_manage_media(user):content+=AUTO_SAVE_SCRIPT+SETTINGS_AUTO_SAVE_SCRIPT
     username=user['username']
     email=user.get('email') or ''
     handle=username.split('@')[0]
@@ -1057,13 +1081,14 @@ def home(_=Depends(current_user)): return RedirectResponse('/preview',303)
 @app.post('/api/password')
 async def change_password(req:Request,u=Depends(current_user)):
     data=await req.json(); new=str(data.get('new_password',''))
-    if len(new)<12: raise HTTPException(400,'Use at least 12 characters')
+    minimum=minimum_password_length(u)
+    if len(new)<minimum: raise HTTPException(400,f'Use at least {minimum} characters')
     with connect() as db: db.execute('UPDATE users SET password_hash=?,must_change=0 WHERE id=?',(password_hash(new),u['id']))
     audit(u['username'],'password_changed'); return {'ok':True}
 @app.post('/api/users')
 async def add_user(req:Request,u=Depends(require_admin)):
-    data=await req.json(); name=str(data.get('username','')).strip(); role=data.get('role','View only'); email=str(data.get('email','')).strip()
-    if not name or len(name)>64 or role not in ('Admin','View only'): raise HTTPException(400,'Enter username and valid role')
+    data=await req.json(); name=str(data.get('username','')).strip(); role=data.get('role','Photo manager'); email=str(data.get('email','')).strip()
+    if not name or len(name)>64 or role not in ('Admin','Photo manager','View only'): raise HTTPException(400,'Enter username and valid role')
     initial=token_urlsafe(18)
     try:
         with connect() as db: db.execute('INSERT INTO users(username,email,role,password_hash,must_change,alerts) VALUES(?,?,?,?,1,?)',(name,email,role,password_hash(initial),int(bool(data.get('alerts')))))
@@ -1076,9 +1101,9 @@ async def update_user(username:str,req:Request,u=Depends(require_admin)):
     with connect() as db: target=db.execute('SELECT * FROM users WHERE username=?',(username,)).fetchone()
     if not target: raise HTTPException(404,'User not found')
     role=data.get('role',target['role']); email=str(data.get('email',target['email'])).strip(); active=int(bool(data.get('active',target['active']))); alerts=int(bool(data.get('alerts',target['alerts'])))
-    if role not in ('Admin','View only'): raise HTTPException(400,'Invalid role')
+    if role not in ('Admin','Photo manager','View only'): raise HTTPException(400,'Invalid role')
     if username==u['username'] and (role!='Admin' or not active): raise HTTPException(400,'Cannot remove your own admin access')
-    with connect() as db: db.execute('UPDATE users SET role=?,email=?,active=?,alerts=? WHERE id=?',(role,email,active,alerts,target['id']))
+    with connect() as db: db.execute('UPDATE users SET role=?,email=?,active=?,alerts=?,must_change=CASE WHEN ? THEN 1 ELSE must_change END WHERE id=?',(role,email,active,alerts,role=='Admin' and target['role']!='Admin',target['id']))
     audit(u['username'],'user_updated',username); return {'ok':True}
 
 @app.post('/api/users/{username}/reset-password')
@@ -1202,7 +1227,7 @@ def ordered_slides(items,seed):
     return sorted(items,key=lambda item:sha256((seed+item['path']).encode()).digest())
 
 @app.post('/api/playback/reorder')
-async def reorder_slide(req:Request,u=Depends(require_admin)):
+async def reorder_slide(req:Request,u=Depends(require_media_manager)):
     data=await req.json()
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -1223,7 +1248,7 @@ async def reorder_slide(req:Request,u=Depends(require_admin)):
     return {'paths':paths,'playlist':playlist_id([{'path':x} for x in paths])}
 
 @app.post('/api/playback/reshuffle')
-def reshuffle(u=Depends(require_admin)):
+def reshuffle(u=Depends(require_media_manager)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         cfg,_,items=playback_items()
@@ -3194,7 +3219,7 @@ def editable_media(path):
     return target
 
 @app.get('/api/database/details')
-def file_details(path:str,u=Depends(require_admin)):
+def file_details(path:str,u=Depends(require_media_manager)):
     birthday_access(u)
     p=editable_media(path)
     with connect() as db:
@@ -3203,7 +3228,7 @@ def file_details(path:str,u=Depends(require_admin)):
     return dict(stem=p.stem,extension=p.suffix,revision=face_revision(p),tags=tags,names=names)
 
 @app.post('/api/database/details')
-async def edit_file_details(req:Request,u=Depends(require_admin)):
+async def edit_file_details(req:Request,u=Depends(require_media_manager)):
     birthday_access(u)
     if req.headers.get('x-photoview')!='details':raise HTTPException(403)
     data=await req.json()
@@ -3893,18 +3918,33 @@ def people_page():
     with connect() as db:events=''.join(opt(str(r['id']),r['name']) for r in db.execute('SELECT id,name FROM birthdays WHERE kind="birthday" AND photo IS NOT NULL ORDER BY name'))
     return PEOPLE_HTML.replace('EVENT_OPTIONS',events).replace('LIBRARY_OPTIONS',files)
 
+ACCOUNT_PERMISSIONS_HTML='''<details class="settings-card" open><summary>Account roles and permissions</summary><p>Choose Photo manager for a regular user who manages the photo library and playback. Existing accounts keep their current role until an administrator changes it.</p><div style="overflow:auto"><table><tr><th>Permission</th><th>View only</th><th>Photo manager</th><th>Admin</th></tr><tr><td>Minimum chosen password</td><td>6 characters</td><td>6 characters</td><td>12 characters</td></tr><tr><td>View photos, videos and events</td><td>Yes</td><td>Yes</td><td>Yes</td></tr><tr><td>Submit uploads for approval</td><td>Yes, with account email</td><td>Yes, with account email</td><td>Yes</td></tr><tr><td>Approve or block submitted photos</td><td>No</td><td>Yes</td><td>Yes</td></tr><tr><td>Create folders; rename, move or delete library files</td><td>No</td><td>Yes</td><td>Yes</td></tr><tr><td>Choose slideshow items, order, timing and music</td><td>No</td><td>Yes</td><td>Yes</td></tr><tr><td>Edit people/events, face scanning and USB imports</td><td>No</td><td>No</td><td>Yes</td></tr><tr><td>Accounts, network, integrations, system logs, updates and display hardware</td><td>No</td><td>No</td><td>Yes</td></tr><tr><td>Change own password in My account</td><td>Yes</td><td>Yes</td><td>Yes</td></tr></table></div><p>Photo managers can delete media and approve other people's submissions. They cannot create users, reset other passwords, change roles or edit system settings. Promoting a regular account to Admin requires a new password of at least 12 characters at the next sign-in.</p></details>'''
+
+
+def manager_approvals():
+    with connect() as db:rows=db.execute("SELECT id,filename,sender FROM submissions WHERE state='pending' ORDER BY id DESC").fetchall()
+    body='<div id="pending-uploads"><section id="manager-approvals"><h2>Pending approval</h2>'
+    if not rows:body+='<p>No pending uploads.</p>'
+    for row in rows:
+        ident=row['id'];url=f'/api/submissions/{ident}/preview'
+        preview=f'<video controls preload="metadata" src="{url}" style="max-width:420px;max-height:260px"></video>' if Path(row['filename']).suffix.lower()=='.mp4' else f'<img alt="Pending photo" src="{url}" loading="lazy" style="max-width:420px;max-height:260px">'
+        body+=f'<article>{preview}<p>{escape(row["filename"])} · {escape(row["sender"])}</p><button data-review-id="{ident}" data-review-state="approved">Approve</button> <button data-review-id="{ident}" data-review-state="blocked">Block</button></article>'
+    return body+'''<p role="status" id="manager-review-result"></p></section></div><script>(()=>{document.addEventListener('click',async e=>{const b=e.target.closest('[data-review-id]');if(!b||!b.closest('#manager-approvals'))return;const status=document.getElementById('manager-review-result');b.disabled=true;try{const r=await fetch('/api/submissions/'+b.dataset.reviewId+'/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({state:b.dataset.reviewState})}),s=await r.json();if(!r.ok)throw Error(s.detail||'Review failed');b.closest('article').remove();status.textContent='Submission '+b.dataset.reviewState}catch(error){b.disabled=false;status.textContent=error.message}})})();</script>'''
+
+
 @app.get('/{section}',response_class=HTMLResponse)
 def section(section:str,u=Depends(current_user)):
     if section not in SECTIONS: raise HTTPException(404,'Page not found')
     title,desc=SECTIONS[section]; body=f'<h2>{escape(title)}</h2><p>{escape(desc)}</p>'
-    if u['must_change']:
-        title='Change password'
+    if not u['must_change'] and section not in allowed_sections(u):raise HTTPException(403,'This page is restricted to administrators.')
+    if u['must_change'] or section=='profile':
+        title='Change password' if u['must_change'] else 'My account'
         username=escape(u['username'],quote=True)
         body=f'''<h2>Set a password for {username}</h2>
-<p>Choose a password with at least 12 characters. The initial admin password must be replaced. After saving, sign in again with the password you saved.</p>
+<p>Choose a password with at least {minimum_password_length(u)} characters. Temporary passwords must be replaced. After saving, sign in again with the password you saved.</p>
 <form id="change-password" method="post">
 <input type="text" name="username" autocomplete="username" value="{username}" readonly hidden>
-<label>New password<br><input id="pw" type="password" autocomplete="new-password" required minlength="12" style="width:320px"></label>
+<label>New password<br><input id="pw" type="password" autocomplete="new-password" required minlength="{minimum_password_length(u)}" style="width:320px"></label>
 <label style="display:flex;align-items:center;gap:9px;cursor:pointer;margin:12px 0"><input type="checkbox" id="show-change-password" aria-controls="pw" autocomplete="off" style="width:18px;height:18px;margin:0;padding:0;cursor:pointer">Show password</label>
 <button type="submit">Save password</button><p role="alert" class="status-error"></p></form>''' + '''<script>
 const changePasswordField=document.getElementById('pw'),showChangePassword=document.getElementById('show-change-password');
@@ -3934,8 +3974,8 @@ document.getElementById('change-password').onsubmit=async function(e){
         body=birthday_panel(u['role']=='Admin')
     elif section=='accounts' and u['role']=='Admin':
         with connect() as db: users=db.execute('SELECT id,username,email,role,alerts,active FROM users ORDER BY id').fetchall()
-        rows=''.join(f'<tr><td data-label="Username">{escape(x["username"])}</td><td data-label="Email address"><input aria-label="Email address" title="{escape(x["email"],quote=True)}" id="email-{x["id"]}" value="{escape(x["email"],quote=True)}"></td><td data-label="Role"><select id="role-{x["id"]}"><option {"selected" if x["role"]=="View only" else ""}>View only</option><option {"selected" if x["role"]=="Admin" else ""}>Admin</option></select></td><td data-label="Alerts"><input id="alert-{x["id"]}" type="checkbox" {"checked" if x["alerts"] else ""}></td><td data-label="Status">{"Active" if x["active"] else "Disabled"}</td><td><button onclick="saveUser({x["id"]},\'{escape(x["username"],quote=True)}\')">Save</button> <button onclick="resetUser(\'{escape(x["username"],quote=True)}\')">Reset password</button></td></tr>' for x in users)
-        body='<h2>Accounts</h2><style>.settings-card table.accounts,.accounts tbody{display:block;width:100%;overflow:visible}.accounts tr:first-child{display:none}.accounts tr:not(:first-child){display:grid;grid-template-columns:minmax(100px,1fr) minmax(0,3fr) auto auto auto;gap:10px 18px;align-items:center;border-bottom:1px solid var(--line);padding:16px 0}.accounts td{border:0;padding:0;min-width:0;overflow-wrap:anywhere}.accounts td[data-label]::before{display:block;content:attr(data-label);font-size:12px;color:var(--sub);margin-bottom:5px}.accounts td:first-child{font-weight:600}.accounts td:nth-child(2) input{width:100%;font-size:15px}.accounts td:last-child{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap}.accounts td:last-child button+button{background:var(--field);color:var(--text);border:1px solid var(--line)}#newemail{display:block;width:min(100%,640px);margin:12px 0}@media(max-width:1140px){.accounts tr:not(:first-child){grid-template-columns:minmax(0,1fr) auto auto}.accounts td:nth-child(-n+2){grid-column:1/-1}}@media(max-width:450px){.accounts tr:not(:first-child){gap:12px 8px}.accounts select{padding:7px 3px}}</style><table class="accounts"><tr><th>Username</th><th>Email</th><th>Role</th><th>Alerts</th><th>Status</th><th>Actions</th></tr>'+rows+'</table><h3>Create account</h3><input id="newname" placeholder="Username"><input id="newemail" placeholder="Email address"><select id="newrole"><option>View only</option><option>Admin</option></select><label><input id="newalerts" type="checkbox"> Email alerts</label> <button id="createuser">Create user</button><h3>Change my password</h3><input id="newpw" type="password" autocomplete="new-password" aria-label="New password" minlength="12" placeholder="12+ characters"><label style="display:flex;align-items:center;gap:9px;cursor:pointer;margin:12px 0"><input type="checkbox" id="show-newpw" aria-controls="newpw" autocomplete="off" style="width:18px;height:18px;margin:0;padding:0;cursor:pointer;accent-color:var(--accent)">Show password</label><button id="changepw">Change password</button><div id="result"></div><script>const result=document.querySelector("#result");async function call(url,method,data){let r=await fetch(url,{method,headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});let x=await r.json();if(!r.ok)throw Error(x.detail||"Request failed");return x}function saveUser(id,name){call("/api/users/"+encodeURIComponent(name),"PATCH",{email:document.querySelector("#email-"+id).value,role:document.querySelector("#role-"+id).value,alerts:document.querySelector("#alert-"+id).checked}).then(()=>location.reload()).catch(e=>alert(e.message))}function resetUser(name){if(!confirm("Reset password for "+name+"?"))return;call("/api/users/"+encodeURIComponent(name)+"/reset-password","POST",{}).then(x=>alert("Temporary password for "+name+": "+x.temporary_password)).catch(e=>alert(e.message))}document.querySelector("#createuser").onclick=()=>call("/api/users","POST",{username:document.querySelector("#newname").value,email:document.querySelector("#newemail").value,role:document.querySelector("#newrole").value,alerts:document.querySelector("#newalerts").checked}).then(x=>alert("Temporary password for "+x.username+": "+x.temporary_password)).then(()=>location.reload()).catch(e=>alert(e.message));(()=>{  const field=document.getElementById("newpw"),toggle=document.getElementById("show-newpw"),save=document.getElementById("changepw");  function hide(){toggle.checked=false;field.type="password"}  toggle.onchange=()=>{field.type=toggle.checked?"text":"password"};  window.addEventListener("pageshow",hide);  save.onclick=async()=>{   hide();save.disabled=toggle.disabled=field.disabled=true;   try{await call("/api/password","POST",{new_password:field.value});field.value="";alert("Password changed")}   catch(e){alert(e.message)}   finally{save.disabled=toggle.disabled=field.disabled=false}  }; })();</script>'
+        rows=''.join(f'<tr><td data-label="Username">{escape(x["username"])}</td><td data-label="Email address"><input aria-label="Email address" title="{escape(x["email"],quote=True)}" id="email-{x["id"]}" value="{escape(x["email"],quote=True)}"></td><td data-label="Role"><select id="role-{x["id"]}"><option {"selected" if x["role"]=="View only" else ""}>View only</option><option {"selected" if x["role"]=="Photo manager" else ""}>Photo manager</option><option {"selected" if x["role"]=="Admin" else ""}>Admin</option></select></td><td data-label="Alerts"><input id="alert-{x["id"]}" type="checkbox" {"checked" if x["alerts"] else ""}></td><td data-label="Status">{"Active" if x["active"] else "Disabled"}</td><td><button onclick="saveUser({x["id"]},\'{escape(x["username"],quote=True)}\')">Save</button> <button onclick="resetUser(\'{escape(x["username"],quote=True)}\')">Reset password</button></td></tr>' for x in users)
+        body=ACCOUNT_PERMISSIONS_HTML+'<h2>Accounts</h2><style>.settings-card table.accounts,.accounts tbody{display:block;width:100%;overflow:visible}.accounts tr:first-child{display:none}.accounts tr:not(:first-child){display:grid;grid-template-columns:minmax(100px,1fr) minmax(0,3fr) auto auto auto;gap:10px 18px;align-items:center;border-bottom:1px solid var(--line);padding:16px 0}.accounts td{border:0;padding:0;min-width:0;overflow-wrap:anywhere}.accounts td[data-label]::before{display:block;content:attr(data-label);font-size:12px;color:var(--sub);margin-bottom:5px}.accounts td:first-child{font-weight:600}.accounts td:nth-child(2) input{width:100%;font-size:15px}.accounts td:last-child{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap}.accounts td:last-child button+button{background:var(--field);color:var(--text);border:1px solid var(--line)}#newemail{display:block;width:min(100%,640px);margin:12px 0}@media(max-width:1140px){.accounts tr:not(:first-child){grid-template-columns:minmax(0,1fr) auto auto}.accounts td:nth-child(-n+2){grid-column:1/-1}}@media(max-width:450px){.accounts tr:not(:first-child){gap:12px 8px}.accounts select{padding:7px 3px}}</style><table class="accounts"><tr><th>Username</th><th>Email</th><th>Role</th><th>Alerts</th><th>Status</th><th>Actions</th></tr>'+rows+'</table><h3>Create account</h3><input id="newname" placeholder="Username"><input id="newemail" placeholder="Email address"><select id="newrole"><option>Photo manager</option><option>View only</option><option>Admin</option></select><label><input id="newalerts" type="checkbox"> Email alerts</label> <button id="createuser">Create user</button><h3>Change my password</h3><input id="newpw" type="password" autocomplete="new-password" aria-label="New password" minlength="12" placeholder="12+ characters"><label style="display:flex;align-items:center;gap:9px;cursor:pointer;margin:12px 0"><input type="checkbox" id="show-newpw" aria-controls="newpw" autocomplete="off" style="width:18px;height:18px;margin:0;padding:0;cursor:pointer;accent-color:var(--accent)">Show password</label><button id="changepw">Change password</button><div id="result"></div><script>const result=document.querySelector("#result");async function call(url,method,data){let r=await fetch(url,{method,headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});let x=await r.json();if(!r.ok)throw Error(x.detail||"Request failed");return x}function saveUser(id,name){call("/api/users/"+encodeURIComponent(name),"PATCH",{email:document.querySelector("#email-"+id).value,role:document.querySelector("#role-"+id).value,alerts:document.querySelector("#alert-"+id).checked}).then(()=>location.reload()).catch(e=>alert(e.message))}function resetUser(name){if(!confirm("Reset password for "+name+"?"))return;call("/api/users/"+encodeURIComponent(name)+"/reset-password","POST",{}).then(x=>alert("Temporary password for "+name+": "+x.temporary_password)).catch(e=>alert(e.message))}document.querySelector("#createuser").onclick=()=>call("/api/users","POST",{username:document.querySelector("#newname").value,email:document.querySelector("#newemail").value,role:document.querySelector("#newrole").value,alerts:document.querySelector("#newalerts").checked}).then(x=>alert("Temporary password for "+x.username+": "+x.temporary_password)).then(()=>location.reload()).catch(e=>alert(e.message));(()=>{  const field=document.getElementById("newpw"),toggle=document.getElementById("show-newpw"),save=document.getElementById("changepw");  function hide(){toggle.checked=false;field.type="password"}  toggle.onchange=()=>{field.type=toggle.checked?"text":"password"};  window.addEventListener("pageshow",hide);  save.onclick=async()=>{   hide();save.disabled=toggle.disabled=field.disabled=true;   try{await call("/api/password","POST",{new_password:field.value});field.value="";alert("Password changed")}   catch(e){alert(e.message)}   finally{save.disabled=toggle.disabled=field.disabled=false}  }; })();</script>'
     elif section=='email' and u['role']=='Admin':
         with connect() as db: cfg={x['key']:x['value'] for x in db.execute("SELECT key,value FROM settings WHERE key LIKE 'imap_%'").fetchall()}
         mail_state,mail_message=mailbox_status()
@@ -3979,15 +4019,15 @@ document.getElementById('change-password').onsubmit=async function(e){
             for p in files:
                 rel=p.relative_to(MEDIA).as_posix(); url='/api/database/preview?path='+quote(rel,safe=''); checked=' checked' if rel in ranks else ''
                 playlist_folder='__root__' if root_only else top_name
-                picker=f'<input class="playlist-item" data-folder="{escape(playlist_folder,quote=True)}" type="checkbox" value="{escape(rel,quote=True)}"{checked} aria-label="Include {escape(p.name,quote=True)} in slideshow">' if u['role']=='Admin' else ''
+                picker=f'<input class="playlist-item" data-folder="{escape(playlist_folder,quote=True)}" type="checkbox" value="{escape(rel,quote=True)}"{checked} aria-label="Include {escape(p.name,quote=True)} in slideshow">' if can_manage_media(u) else ''
                 viewer='/database/view?path='+quote(rel,safe='')
                 stamp=p.stat()
                 revision=f'{stamp.st_ino}-{stamp.st_mtime_ns}-{stamp.st_size}'
-                delete=f'<button type="button" class="delete-file" data-revision="{revision}" style="margin-left:10px;padding:5px 10px;background:#fff;color:#a51d27;border:1px solid #cf8990">Delete</button>' if u['role']=='Admin' else ''
-                drag_attrs=f' draggable="true" data-media-path="{escape(rel,quote=True)}"' if u['role']=='Admin' else f' data-media-path="{escape(rel,quote=True)}"'
+                delete=f'<button type="button" class="delete-file" data-revision="{revision}" style="margin-left:10px;padding:5px 10px;background:#fff;color:#a51d27;border:1px solid #cf8990">Delete</button>' if can_manage_media(u) else ''
+                drag_attrs=f' draggable="true" data-media-path="{escape(rel,quote=True)}"' if can_manage_media(u) else f' data-media-path="{escape(rel,quote=True)}"'
                 kind='video' if p.suffix.lower()=='.mp4' else 'image' if p.suffix.lower() in ('.jpg','.jpeg','.png','.bmp','.heic','.heif') else 'other'
                 rank=ranks.get(rel,'')
-                order_field=f'<label class="slide-order"><span>Position</span><input class="slide-number" type="number" min="1" max="{len(ranks)}" value="{rank}" data-saved="{rank}" placeholder="Off" aria-label="Position of {escape(p.name,quote=True)}" {"" if rank else "disabled"}></label>' if u['role']=='Admin' else ''
+                order_field=f'<label class="slide-order"><span>Position</span><input class="slide-number" type="number" min="1" max="{len(ranks)}" value="{rank}" data-saved="{rank}" placeholder="Off" aria-label="Position of {escape(p.name,quote=True)}" {"" if rank else "disabled"}></label>' if can_manage_media(u) else ''
                 thumb='/api/database/thumbnail?path='+quote(rel,safe='')+'&amp;v='+revision
                 badge='<span>▶ Video</span>' if kind=='video' else ''
                 scan_badge=f'<div class="scan-label" style="font-size:12px;color:var(--sub);padding:5px 9px 0" data-rev="{revision}">Checking scan…</div>' if kind=='image' and u['role']=='Admin' else ''
@@ -3998,7 +4038,7 @@ document.getElementById('change-password').onsubmit=async function(e){
 <div class="tile-tools">{order_field}{delete}</div></li>''')
             nested=''.join(folder_listing(child.name,child,False,top_name) for child in children)
             drop_path='__root__' if root_only else base.relative_to(MEDIA).as_posix()
-            drop_attrs=f' class="folder-drop" data-drop-folder="{escape(drop_path,quote=True)}"' if u['role']=='Admin' else ''
+            drop_attrs=f' class="folder-drop" data-drop-folder="{escape(drop_path,quote=True)}"' if can_manage_media(u) else ''
             return f'<details{drop_attrs}><summary>{escape(label)} · {len(files)} file(s) · {total/1024/1024:.2f} MB</summary><ul class="media-grid">{"".join(entries) or "<li>No files in this folder.</li>"}</ul>{nested}</details>'
         body+=r'''<style>
 #image-people{margin-bottom:18px;min-width:0}
@@ -4020,7 +4060,7 @@ document.getElementById('change-password').onsubmit=async function(e){
 <div id="people-strip"></div><small role="status" id="filtered-count"></small></div>
 '''.replace('EVENT_PORTRAITS',escape(json.dumps(portraits),quote=True))
         body+='<h2>Folders and files</h2><p>Select a thumbnail to open the full preview.</p>'
-        if u['role']=='Admin':
+        if can_manage_media(u):
             body+='''<p><button type="button" id="reshuffle-slides">Reshuffle slideshow</button> <span role="status" id="shuffle-result">Drag within a folder to reorder, or enter a position and press Enter. Moving a slide turns off shuffle.</span></p>
 <script>
 document.getElementById('reshuffle-slides').onclick=async function(){
@@ -4045,7 +4085,7 @@ document.getElementById('reshuffle-slides').onclick=async function(){
 </div>'''
             body+='<section class="database-tools" id="new-folder-panel"><h3>New folder</h3><p><label>Location <select id="new-folder-owner">'+owner_options+'</select></label> <label>Folder name <input id="new-folder-name" required maxlength="64" placeholder="For example: Holiday 2026"></label> <button id="create-user-folder">Create folder</button> <span id="folder-result" role="status"></span></p></section>'
         body+='<div class="database-layout"><div class="database-folders" data-playlist="'+playlist_id(current_items)+'">'+''.join(folder_listing(p.name,p) for p in folders)+'</div><aside id="database-preview" class="database-preview-panel"><h3>Image preview</h3><p>Hover over a thumbnail to see a larger preview.</p></aside></div><p><a href="/maintenance#backup">Create full backup</a></p>'
-        if u['role']=='Admin':
+        if can_manage_media(u):
             body+='''<script>
 document.addEventListener('click', async e=>{
  const btn=e.target.closest('.delete-file');
@@ -4311,7 +4351,7 @@ for(const row of grids.querySelectorAll('.media-entry')){
 document.addEventListener('dragend',()=>{draggedPath='';grids.querySelectorAll('.order-target').forEach(x=>x.classList.remove('order-target'))});
 </script>'''
 
-        if u['role']=='Admin':body+=r'''<style>
+        if can_manage_media(u):body+=r'''<style>
 .folder-drop>summary .remove-folder{float:right;padding:5px 9px;margin:0 0 4px 8px;font-size:13px;color:var(--danger);background:var(--field);border:1px solid var(--line)}
 .folder-drop>summary{display:flow-root}
 .folder-checks:not([hidden]){display:inline-flex;align-items:center;gap:6px;margin:4px 8px;flex-wrap:wrap;vertical-align:middle}
@@ -4612,7 +4652,7 @@ for(const folder of document.querySelectorAll('.folder-drop')){
         body+='<div id="pending-uploads"><h2>Pending approval</h2>'+((f'<p>{len(pending)} item(s) waiting for review.</p><button id="approve-all">Approve ALL ({len(pending)})</button> <span id="approve-all-result"></span>') if pending else '<p>No pending uploads.</p>')+''.join(pending_item(x) for x in pending)+'</div><script>function review(id,state){fetch(`/api/submissions/${id}/review`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({state})}).then(r=>r.ok?location.reload():alert("Review failed"))}document.getElementById("pending-uploads").onclick=async event=>{const approveAll=event.target.closest("#approve-all");if(!approveAll)return;if(!confirm("Approve all pending uploads?"))return;approveAll.disabled=true;document.querySelector("#approve-all-result").textContent="Approving pending uploads…";try{let r=await fetch("/api/submissions/approve-all",{method:"POST"}),x=await r.json();if(!r.ok)throw Error(x.detail||"Could not approve all uploads");document.querySelector("#approve-all-result").textContent="Approved "+x.approved+" item(s).";location.reload()}catch(e){approveAll.disabled=false;document.querySelector("#approve-all-result").textContent=e.message}}</script>'
         body=import_tabs(body,usb)
     elif section=='import':
-        body=import_tabs(upload_panel(u))
+        body=import_tabs(upload_panel(u)+(manager_approvals() if can_manage_media(u) else ''))
     elif section=='display':
         pins=[(2,3),(3,5),(4,7),(14,8),(15,10),(17,11),(18,12),(27,13),(22,15),(23,16),(24,18),(10,19),(9,21),(25,22),(11,23),(8,24),(7,26),(5,29),(6,31),(12,32),(13,33),(19,35),(16,36),(26,37),(20,38),(21,40)]
         with connect() as db: sensor_cfg={x['key']:x['value'] for x in db.execute("SELECT key,value FROM settings WHERE key LIKE 'sensor_%'").fetchall()}
@@ -4652,10 +4692,10 @@ for(const folder of document.querySelectorAll('.folder-drop')){
         body='<h2>System health</h2><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:24px;flex-wrap:wrap"><div><p>Health, storage and service status.</p>'+f'<p>Disk free: {usage.free//(1024**3)} GB of {usage.total//(1024**3)} GB</p>'+'</div><div>'+f'<p>App version: {BUILD_VERSION}</p><p>System service: <code>photoview.service</code></p><p>Media path: <code>{escape(str(MEDIA))}</code></p>'+'</div></div><h2>Activity log</h2><p>INFO records important changes. DEBUG also records web requests, response codes, and duration. TRACE adds each button press for every signed-in user. Passwords, request bodies, and form values are never recorded.</p><label>Log level <select id="loglevel">'+options+'</select></label> <button id="savelevel">Save level</button> <span id="levelresult"></span> <a href="/api/log-download">Download activity log (CSV)</a><h3>Recent activity</h3><label>Show <select id="activity-count"><option value="false">Latest 20</option><option value="true">All entries</option></select></label><div id="activitylog"></div><script>document.querySelector("#savelevel").onclick=async()=>{let r=await fetch("/api/log-level",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({level:document.querySelector("#loglevel").value})}),x=await r.json();document.querySelector("#levelresult").textContent=r.ok?"Saved: "+x.level+" logging is active.":(x.detail||"Could not save level")};async function loadActivity(){let all=document.querySelector("#activity-count").value==="true",r=await fetch("/api/activity/logs?all="+all),x=await r.json(),box=document.querySelector("#activitylog");box.replaceChildren();let t=document.createElement("table");for(let a of window.filterPhotoViewLogRows(x)){let tr=document.createElement("tr");for(let v of [a.at,a.actor,a.action,a.detail]){let td=document.createElement("td");td.textContent=v;tr.append(td)}t.append(tr)}box.append(t)}document.querySelector("#activity-count").onchange=loadActivity;loadActivity();setInterval(()=>{if(!document.hidden)loadActivity()},5000);</script>'
         mail_state,mail_message=mailbox_status()
         body=body.replace('<p>Health, storage and service status.</p>','<p>Health, storage and service status.</p><p class="status-'+mail_state+'"><b>'+('✓ Email inbox connected' if mail_state=='ok' else '✕ Email inbox check failed' if mail_state=='error' else '○ Email inbox not checked')+'</b> · '+escape(mail_message)+'</p>')
-    elif section=='playback' and u['role']!='Admin':
+    elif section=='playback' and not can_manage_media(u):
         config,_,items=playback_items()
         body='<h2>Playback settings</h2><p>Read-only settings for the local slideshow.</p><p>Selected folders: '+escape(', '.join('(Root)' if x=='__root__' else x for x in config['folders']) or 'None')+'</p><p>Order: '+('Shuffle' if config['shuffle'] else 'In order')+' · Slide duration: '+str(config['interval'])+' seconds · Transition: '+escape(config['transition'])+'</p><p>'+str(len(items))+' playable items. Admin users can change these settings.</p>'
-    elif section=='playback' and u['role']=='Admin':
+    elif section=='playback' and can_manage_media(u):
         config,available,_=playback_items()
         folder_rows=''.join('<label style="display:inline-flex;align-items:center;gap:8px;margin:6px 14px 6px 0"><input class="play-folder" type="checkbox" value="'+escape(name,quote=True)+'" '+('checked' if name in config['folders'] else '')+'>'+escape('(Root)' if name=='__root__' else name)+'</label>' for name in available) or '<p>No media folders are available. Approve or upload images in Images first.</p>'
         def size_options(key):
@@ -4726,14 +4766,14 @@ for(const folder of document.querySelectorAll('.folder-drop')){
         config,_,_=playback_items()
         metadata_labels={'all':'All available metadata','filename':'File name','capture':'Capture date','dimensions':'Dimensions','camera':'Camera','lens':'Lens','exposure':'Exposure details','gps':'GPS location','file_size':'File size','duration':'Video duration','video_codec':'Video codec','frame_rate':'Frame rate'}
         overlay_controls=''.join(f'<label style="display:inline-block;margin:4px 10px 4px 0"><input class="overlay-field" type="checkbox" value="{key}" {"checked" if key in config["overlay_fields"] else ""} {"disabled" if u["role"]!="Admin" else ""}>{label}</label>' for key,label in metadata_labels.items())
-        body='<h2>Display preview</h2><p>Follow the Pi display or browse without changing HDMI playback.</p><p><strong class="status-ok" id="live-label">Connecting to HDMI…</strong> <button id="follow-hdmi" hidden>Return to live</button></p><div style="width:min(100%,1000px);aspect-ratio:16/9;background:#080b12;border:1px solid #394456;border-radius:12px;position:relative;overflow:hidden;display:grid;place-items:center"><img id="slide-a" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .8s"><img id="slide-b" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .8s"><video id="preview-video" controls playsinline style="display:none;position:absolute;inset:0;z-index:3;width:100%;height:100%;min-width:0;min-height:0;object-fit:contain;object-position:center;background:#080b12"></video><p id="preview-empty" style="position:relative;color:#a7b6cb">Loading the selected media…</p></div><p id="preview-caption"></p><button id="prev-slide">Previous</button> <button id="toggle-play">Pause</button> <button id="next-slide">Next</button> <button id="remove-slide" '+('' if u['role']=='Admin' else 'disabled title="Admin access required"')+'>Remove from playlist</button> <button id="reload-playlist">Refresh playlist</button><p id="preview-status" role="status"></p><p><a href="/playback">Open Playback settings</a></p><script>(()=>{let items=[],cfg={},index=-1,playing=true,active=0,timer=null;const a=document.querySelector("#slide-a"),b=document.querySelector("#slide-b"),v=document.querySelector("#preview-video"),empty=document.querySelector("#preview-empty"),caption=document.querySelector("#preview-caption"),status=document.querySelector("#preview-status");let live=true,slide="",busy=false,playlist="",wantedTime=0; const follow=document.getElementById("follow-hdmi"),indicator=document.getElementById("live-label"); function mode(on){  if(!on)window.celebrate(null);live=on;slide="";stopTimer();  follow.hidden=on;indicator.textContent=on?"Connecting to HDMI…":"Browsing independently";  v.controls=!on;  if(on){playing=true;document.querySelector("#toggle-play").textContent="Pause";syncDisplay()} } for(const id of ["next-slide","prev-slide","toggle-play"])document.getElementById(id).addEventListener("click",()=>mode(false),true); picker.addEventListener("change",()=>mode(false),true); follow.onclick=()=>mode(true); async function syncDisplay(){  if(!live||busy||document.hidden)return;  busy=true;  try{  const start=performance.now(),r=await fetch("/api/playback/now",{cache:"no-store"});  if(r.status===401){location.replace("/account/login");return}  if(!r.ok)throw Error();  const state=await r.json();  if(!live)return;  if(!state.live){window.celebrate(null);indicator.textContent="Waiting for HDMI…";return}  if(state.birthday){v.pause();window.celebrate(state.birthday,false);caption.textContent=state.birthday.edition?"News · "+state.birthday.edition:(state.birthday.kind==="anniversary"?"Happy Anniversary ":state.birthday.kind==="other"?"Celebrating ":"Happy Birthday ")+state.birthday.name+"!";indicator.textContent="● Live on HDMI";slide="";index=-1;return}window.celebrate(null);if(state.playlist!==playlist){await load();return}  if(!state.path){indicator.textContent="No media on HDMI";return}  const n=items.findIndex(x=>x.path===state.path);  if(n<0){indicator.textContent="Updating playlist…";return}  indicator.textContent="● Live on HDMI"+(state.year?" · "+state.year:"");  wantedTime=(state.position||0)+(performance.now()-start)/2000;  if(state.slide!==slide||n!==index){   slide=state.slide;show(n,state.effect);  }else if(state.position!==null&&v.readyState>=1&&Math.abs(v.currentTime-wantedTime)>.65){   v.currentTime=wantedTime;  }  }catch{indicator.textContent="Reconnecting to HDMI…"}finally{busy=false} } v.addEventListener("loadedmetadata",()=>{if(live&&wantedTime>0)v.currentTime=wantedTime}); document.addEventListener("visibilitychange",syncDisplay); setInterval(syncDisplay,500); function stopTimer(){if(timer){clearTimeout(timer);timer=null}}function url(item){return "/api/playback/media?path="+encodeURIComponent(item.path)}function nextIndex(dir=1){if(cfg.shuffle&&!cfg.order_seed&&dir===1&&items.length>1){let n;do{n=Math.floor(Math.random()*items.length)}while(n===index);return n}return (index+dir+items.length)%items.length}function show(n,effect){if(!items.length){empty.style.display="block";empty.textContent="No approved media in the selected folders. Add or approve items, then adjust Playback settings.";caption.textContent="";status.textContent="No playable items";return}index=(n+items.length)%items.length;let item=items[index];empty.style.display="none";caption.textContent=(index+1)+" / "+items.length+" · "+item.name+" · "+item.folder;stopTimer();v.onended=null;v.onerror=null;if(item.kind==="video"){a.style.opacity="0";b.style.opacity="0";v.parentElement.classList.add("has-video");v.style.display="block";v.controls=!live;v.muted=live||cfg.video_muted;v.src=url(item);v.load();if(playing)v.play().catch(()=>status.textContent="Press Play to start this video in the browser.");v.onended=()=>{if(!live&&playing)show(nextIndex())};v.onerror=()=>{status.textContent="Cannot play this MP4. Try H.264 with AAC audio.";if(playing)setTimeout(()=>{if(!live&&playing&&v.error)show(nextIndex())},2500)};status.textContent="Video · plays to end";return}v.pause();v.removeAttribute("src");v.load();v.parentElement.classList.remove("has-video");v.style.display="none";let incoming=active===0?b:a,outgoing=active===0?a:b;incoming.onload=()=>{if(items[index]!==item)return;window.changePhoto(incoming,outgoing,effect||cfg.transition);active=active===0?1:0;status.textContent=cfg.transition==="overlap"?"Image crossfade / overlap":"Image preview"};incoming.onerror=()=>{status.textContent="Could not load "+item.name};incoming.src=url(item);if(!live&&playing)timer=setTimeout(()=>show(nextIndex()),Math.max(3,Number(cfg.interval)||15)*1000)}async function load(){stopTimer();status.textContent="Loading playlist…";try{let r=await fetch("/api/playback/items"),x=await r.json();if(!r.ok)throw Error(x.detail||"Could not load media");items=x.items;cfg=x.settings;index=-1;active=0;if(!items.length){playlist=x.playlist;v.pause();v.parentElement.classList.remove("has-video");v.style.display="none";a.style.opacity=b.style.opacity="0";show(0);return}if(live){playlist=x.playlist;slide="";setTimeout(syncDisplay,0);return}show(0);status.textContent=items.length+" playable item(s) · "+(cfg.shuffle?"shuffle":"in order")+" · "+cfg.interval+" second slides"}catch(e){empty.style.display="block";empty.textContent=e.message;status.textContent=e.message}}document.querySelector("#next-slide").onclick=()=>{if(items.length)show(nextIndex())};document.querySelector("#prev-slide").onclick=()=>{if(items.length)show(nextIndex(-1))};document.querySelector("#toggle-play").onclick=()=>{playing=!playing;document.querySelector("#toggle-play").textContent=playing?"Pause":"Play";if(playing){if(v.style.display==="block")v.play().catch(()=>{});else if(items.length)timer=setTimeout(()=>show(nextIndex()),Math.max(3,Number(cfg.interval)||15)*1000)}else{stopTimer();v.pause()}};document.querySelector("#remove-slide").onclick=async()=>{if(index<0||!items[index])return;let removed=items[index],remaining=items.filter((_,i)=>i!==index),settings={...cfg,items:remaining.map(x=>x.path)};status.textContent="Removing "+removed.name+" from playlist…";try{let r=await fetch("/api/playback/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(settings)}),x=await r.json();if(!r.ok)throw Error(x.detail||"Could not update playlist");status.textContent=removed.name+" removed from the playlist. The database file is unchanged.";await load()}catch(e){status.textContent=e.message}};document.querySelector("#reload-playlist").onclick=load;load()})()</script>'
+        body='<h2>Display preview</h2><p>Follow the Pi display or browse without changing HDMI playback.</p><p><strong class="status-ok" id="live-label">Connecting to HDMI…</strong> <button id="follow-hdmi" hidden>Return to live</button></p><div style="width:min(100%,1000px);aspect-ratio:16/9;background:#080b12;border:1px solid #394456;border-radius:12px;position:relative;overflow:hidden;display:grid;place-items:center"><img id="slide-a" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .8s"><img id="slide-b" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .8s"><video id="preview-video" controls playsinline style="display:none;position:absolute;inset:0;z-index:3;width:100%;height:100%;min-width:0;min-height:0;object-fit:contain;object-position:center;background:#080b12"></video><p id="preview-empty" style="position:relative;color:#a7b6cb">Loading the selected media…</p></div><p id="preview-caption"></p><button id="prev-slide">Previous</button> <button id="toggle-play">Pause</button> <button id="next-slide">Next</button> <button id="remove-slide" '+('' if can_manage_media(u) else 'disabled title="Admin access required"')+'>Remove from playlist</button> <button id="reload-playlist">Refresh playlist</button><p id="preview-status" role="status"></p><p><a href="/playback">Open Playback settings</a></p><script>(()=>{let items=[],cfg={},index=-1,playing=true,active=0,timer=null;const a=document.querySelector("#slide-a"),b=document.querySelector("#slide-b"),v=document.querySelector("#preview-video"),empty=document.querySelector("#preview-empty"),caption=document.querySelector("#preview-caption"),status=document.querySelector("#preview-status");let live=true,slide="",busy=false,playlist="",wantedTime=0; const follow=document.getElementById("follow-hdmi"),indicator=document.getElementById("live-label"); function mode(on){  if(!on)window.celebrate(null);live=on;slide="";stopTimer();  follow.hidden=on;indicator.textContent=on?"Connecting to HDMI…":"Browsing independently";  v.controls=!on;  if(on){playing=true;document.querySelector("#toggle-play").textContent="Pause";syncDisplay()} } for(const id of ["next-slide","prev-slide","toggle-play"])document.getElementById(id).addEventListener("click",()=>mode(false),true); picker.addEventListener("change",()=>mode(false),true); follow.onclick=()=>mode(true); async function syncDisplay(){  if(!live||busy||document.hidden)return;  busy=true;  try{  const start=performance.now(),r=await fetch("/api/playback/now",{cache:"no-store"});  if(r.status===401){location.replace("/account/login");return}  if(!r.ok)throw Error();  const state=await r.json();  if(!live)return;  if(!state.live){window.celebrate(null);indicator.textContent="Waiting for HDMI…";return}  if(state.birthday){v.pause();window.celebrate(state.birthday,false);caption.textContent=state.birthday.edition?"News · "+state.birthday.edition:(state.birthday.kind==="anniversary"?"Happy Anniversary ":state.birthday.kind==="other"?"Celebrating ":"Happy Birthday ")+state.birthday.name+"!";indicator.textContent="● Live on HDMI";slide="";index=-1;return}window.celebrate(null);if(state.playlist!==playlist){await load();return}  if(!state.path){indicator.textContent="No media on HDMI";return}  const n=items.findIndex(x=>x.path===state.path);  if(n<0){indicator.textContent="Updating playlist…";return}  indicator.textContent="● Live on HDMI"+(state.year?" · "+state.year:"");  wantedTime=(state.position||0)+(performance.now()-start)/2000;  if(state.slide!==slide||n!==index){   slide=state.slide;show(n,state.effect);  }else if(state.position!==null&&v.readyState>=1&&Math.abs(v.currentTime-wantedTime)>.65){   v.currentTime=wantedTime;  }  }catch{indicator.textContent="Reconnecting to HDMI…"}finally{busy=false} } v.addEventListener("loadedmetadata",()=>{if(live&&wantedTime>0)v.currentTime=wantedTime}); document.addEventListener("visibilitychange",syncDisplay); setInterval(syncDisplay,500); function stopTimer(){if(timer){clearTimeout(timer);timer=null}}function url(item){return "/api/playback/media?path="+encodeURIComponent(item.path)}function nextIndex(dir=1){if(cfg.shuffle&&!cfg.order_seed&&dir===1&&items.length>1){let n;do{n=Math.floor(Math.random()*items.length)}while(n===index);return n}return (index+dir+items.length)%items.length}function show(n,effect){if(!items.length){empty.style.display="block";empty.textContent="No approved media in the selected folders. Add or approve items, then adjust Playback settings.";caption.textContent="";status.textContent="No playable items";return}index=(n+items.length)%items.length;let item=items[index];empty.style.display="none";caption.textContent=(index+1)+" / "+items.length+" · "+item.name+" · "+item.folder;stopTimer();v.onended=null;v.onerror=null;if(item.kind==="video"){a.style.opacity="0";b.style.opacity="0";v.parentElement.classList.add("has-video");v.style.display="block";v.controls=!live;v.muted=live||cfg.video_muted;v.src=url(item);v.load();if(playing)v.play().catch(()=>status.textContent="Press Play to start this video in the browser.");v.onended=()=>{if(!live&&playing)show(nextIndex())};v.onerror=()=>{status.textContent="Cannot play this MP4. Try H.264 with AAC audio.";if(playing)setTimeout(()=>{if(!live&&playing&&v.error)show(nextIndex())},2500)};status.textContent="Video · plays to end";return}v.pause();v.removeAttribute("src");v.load();v.parentElement.classList.remove("has-video");v.style.display="none";let incoming=active===0?b:a,outgoing=active===0?a:b;incoming.onload=()=>{if(items[index]!==item)return;window.changePhoto(incoming,outgoing,effect||cfg.transition);active=active===0?1:0;status.textContent=cfg.transition==="overlap"?"Image crossfade / overlap":"Image preview"};incoming.onerror=()=>{status.textContent="Could not load "+item.name};incoming.src=url(item);if(!live&&playing)timer=setTimeout(()=>show(nextIndex()),Math.max(3,Number(cfg.interval)||15)*1000)}async function load(){stopTimer();status.textContent="Loading playlist…";try{let r=await fetch("/api/playback/items"),x=await r.json();if(!r.ok)throw Error(x.detail||"Could not load media");items=x.items;cfg=x.settings;index=-1;active=0;if(!items.length){playlist=x.playlist;v.pause();v.parentElement.classList.remove("has-video");v.style.display="none";a.style.opacity=b.style.opacity="0";show(0);return}if(live){playlist=x.playlist;slide="";setTimeout(syncDisplay,0);return}show(0);status.textContent=items.length+" playable item(s) · "+(cfg.shuffle?"shuffle":"in order")+" · "+cfg.interval+" second slides"}catch(e){empty.style.display="block";empty.textContent=e.message;status.textContent=e.message}}document.querySelector("#next-slide").onclick=()=>{if(items.length)show(nextIndex())};document.querySelector("#prev-slide").onclick=()=>{if(items.length)show(nextIndex(-1))};document.querySelector("#toggle-play").onclick=()=>{playing=!playing;document.querySelector("#toggle-play").textContent=playing?"Pause":"Play";if(playing){if(v.style.display==="block")v.play().catch(()=>{});else if(items.length)timer=setTimeout(()=>show(nextIndex()),Math.max(3,Number(cfg.interval)||15)*1000)}else{stopTimer();v.pause()}};document.querySelector("#remove-slide").onclick=async()=>{if(index<0||!items[index])return;let removed=items[index],remaining=items.filter((_,i)=>i!==index),settings={...cfg,items:remaining.map(x=>x.path)};status.textContent="Removing "+removed.name+" from playlist…";try{let r=await fetch("/api/playback/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(settings)}),x=await r.json();if(!r.ok)throw Error(x.detail||"Could not update playlist");status.textContent=removed.name+" removed from the playlist. The database file is unchanged.";await load()}catch(e){status.textContent=e.message}};document.querySelector("#reload-playlist").onclick=load;load()})()</script>'
         body=body.replace('<p id="preview-caption"></p>','<p id="preview-caption"></p><label>Jump to item <select id="pick-item"><option>Loading…</option></select></label>')
         body=body.replace('const a=document.querySelector("#slide-a")','const picker=document.querySelector("#pick-item"),a=document.querySelector("#slide-a")')
         body=body.replace('index=(n+items.length)%items.length;let item=items[index]','index=(n+items.length)%items.length;picker.value=String(index);let item=items[index]')
         body=body.replace('items=x.items;cfg=x.settings;index=-1;active=0;if(!items.length)','items=x.items;cfg=x.settings;index=-1;active=0;picker.replaceChildren();items.forEach((item,i)=>{let o=document.createElement("option");o.value=String(i);o.textContent=(i+1)+" · "+item.name+" · "+item.folder;picker.append(o)});if(!items.length)')
         body=body.replace('document.querySelector("#reload-playlist").onclick=load;load()','picker.onchange=()=>show(Number(picker.value));document.querySelector("#reload-playlist").onclick=load;load()')
         body=body.replace('</video><p id="preview-empty"','</video><div id="metadata-overlay" style="position:absolute;left:2%;bottom:2%;z-index:5;max-width:78%;padding:10px 14px;border-radius:9px;background:#080a0ed9;color:#fff;font-size:clamp(12px,1.4vw,18px);line-height:1.45;white-space:pre-line;pointer-events:none"></div><p id="preview-empty"')
-        overlay_html='<details class="database-tools"><summary>Metadata overlay</summary><p><label><input id="overlay-enabled" type="checkbox" '+('checked' if config['overlay_enabled'] else '')+' '+('disabled' if u['role']!='Admin' else '')+'> Show selected metadata on the photo or video</label></p>'+overlay_controls+'<p><button id="save-overlay" '+('disabled' if u['role']!='Admin' else '')+'>Save overlay settings</button> <span id="overlay-result"></span></p></details>'
+        overlay_html='<details class="database-tools"><summary>Metadata overlay</summary><p><label><input id="overlay-enabled" type="checkbox" '+('checked' if config['overlay_enabled'] else '')+' '+('disabled' if not can_manage_media(u) else '')+'> Show selected metadata on the photo or video</label></p>'+overlay_controls+'<p><button id="save-overlay" '+('disabled' if not can_manage_media(u) else '')+'>Save overlay settings</button> <span id="overlay-result"></span></p></details>'
         body=body.replace('<p id="preview-status" role="status"></p>','<p id="preview-status" role="status"></p>'+overlay_html)
         body=body.replace('let item=items[index];empty.style','let item=items[index];window.renderPhotoMetadata?.(item.path);empty.style')
         body+='<script>(()=>{let sequence=0,currentPath="";window.renderPhotoMetadata=async path=>{currentPath=path;let box=document.querySelector("#metadata-overlay"),enabled=document.querySelector("#overlay-enabled").checked,selected=[...document.querySelectorAll(".overlay-field:checked")].map(x=>x.value),token=++sequence;if(!enabled||!selected.length){box.hidden=true;return}box.hidden=false;box.textContent="Loading metadata…";try{let r=await fetch("/api/database/metadata?path="+encodeURIComponent(path)),data=await r.json();if(!r.ok)throw Error(data.detail||"Could not read metadata");if(token!==sequence)return;let values={filename:data.filename,capture:data.DateTimeOriginal||data.DateTimeDigitized||data.creation_time,dimensions:data.dimensions,camera:[data.Make,data.Model].filter(Boolean).join(" "),lens:data.LensModel,exposure:[data.ExposureTime&&("Exposure "+data.ExposureTime),data.FNumber&&("F-number "+data.FNumber),data.ISOSpeedRatings&&("ISO "+data.ISOSpeedRatings),data.FocalLength&&("Focal length "+data.FocalLength)].filter(Boolean).join(" · "),gps:data["GPS coordinates"],file_size:data.size_bytes?((data.size_bytes/1048576).toFixed(2)+" MB"):null,duration:data.duration,video_codec:data.video_codec,frame_rate:data.frame_rate};let lines=[];if(selected.includes("all"))lines=Object.entries(data).filter(([k])=>k!=="metadata_note").map(([k,v])=>k+": "+v);else for(let field of selected)if(values[field])lines.push(values[field]);box.textContent=lines.join(" · ")||"No selected metadata is available for this file."}catch(e){if(token===sequence)box.textContent=e.message}};let button=document.querySelector("#save-overlay");if(button)button.onclick=async()=>{let r=await fetch("/api/preview/overlay",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:document.querySelector("#overlay-enabled").checked,fields:[...document.querySelectorAll(".overlay-field:checked")].map(x=>x.value)})}),x=await r.json();document.querySelector("#overlay-result").textContent=r.ok?"Overlay settings saved.":(x.detail||"Could not save overlay settings");if(r.ok&&currentPath)window.renderPhotoMetadata(currentPath)}})()</script>'
@@ -4972,8 +5012,8 @@ def database_view(path:str,u=Depends(current_user)):
     body=f'<div id="full-photo" data-path="{escape(current)}" data-index="{i}" data-count="{len(files)}" data-prev="{prev}" data-next="{following}"><h2>{title}</h2>{viewer}</div><h3>Metadata</h3><table>{details}</table><p><a href="/database">Back to Images</a></p>'
     if target.suffix.lower()!='.mp4':
         body=PHOTO_NAMES+'<div class="people-layout">'+body.replace('</div><h3>Metadata','</div>'+PHOTO_ASIDE+'</div><h3>Metadata',1)+'<script>window.photoNames(document.getElementById("full-photo").dataset.path)</script>'
-    if u['role']=='Admin':
-        body+=(FACE_UI if target.suffix.lower()!='.mp4' else '')+DETAIL_FORM+'''<script>
+    if can_manage_media(u):
+        body+=(FACE_UI if u['role']=='Admin' and target.suffix.lower()!='.mp4' else '')+(DETAIL_FORM if u['role']=='Admin' else DETAIL_FORM.replace("d('faces').hidden=only||","d('faces').hidden=true||"))+'''<script>
  const fullPhoto=document.getElementById('full-photo'),editDetails=document.createElement('button');
  editDetails.type='button';editDetails.textContent='Edit details';editDetails.id='preview-edit';
  fullPhoto.querySelector('h2').append(' ',editDetails);
@@ -5092,7 +5132,7 @@ def database_metadata(path:str,u=Depends(current_user)):
     return media_metadata(target)
 
 @app.post('/api/database/folder')
-async def create_database_folder(req:Request,u=Depends(require_admin)):
+async def create_database_folder(req:Request,u=Depends(require_media_manager)):
     data=await req.json();name=str(data.get('name','')).strip()
     if not name or name in ('.','..') or len(name)>64 or any(ch in name for ch in '/\\') or any(ord(ch)<32 for ch in name):
         raise HTTPException(400,'Folder name must be 1–64 characters and cannot contain a path separator')
@@ -5138,7 +5178,7 @@ def folder_snapshot(folder):
     return sha256(json.dumps(entries).encode()).hexdigest(),files,dirs
 
 @app.post('/api/database/delete-folder')
-async def delete_folder(req:Request,u=Depends(require_admin)):
+async def delete_folder(req:Request,u=Depends(require_media_manager)):
     birthday_access(u)
     if req.headers.get('x-photoview')!='delete-folder':raise HTTPException(403)
     data=await req.json()
@@ -5190,7 +5230,7 @@ async def delete_folder(req:Request,u=Depends(require_admin)):
 
 
 @app.post('/api/database/delete')
-async def delete_database_media(req:Request,u=Depends(require_admin)):
+async def delete_database_media(req:Request,u=Depends(require_media_manager)):
     if req.headers.get('x-photoview')!='delete':
         raise HTTPException(403,'Use the Images delete button')
     data=await req.json()
@@ -5232,7 +5272,7 @@ async def delete_database_media(req:Request,u=Depends(require_admin)):
     return {'deleted':raw}
 
 @app.post('/api/database/move')
-async def move_database_media(req:Request,u=Depends(require_admin)):
+async def move_database_media(req:Request,u=Depends(require_media_manager)):
     data=await req.json(); raw_source=data.get('source'); raw_destination=data.get('destination')
     def safe_relative(value):
         if not isinstance(value,str) or not value or '\\' in value or '\x00' in value: return None
@@ -5469,18 +5509,18 @@ def update_music(change):
     return cfg
 
 @app.get('/api/music')
-def music_list(u=Depends(require_admin)):
+def music_list(u=Depends(require_media_manager)):
     return music_config()
 
 @app.post('/api/music')
-async def music_settings(req:Request,u=Depends(require_admin)):
+async def music_settings(req:Request,u=Depends(require_media_manager)):
     data=await req.json()
     if not isinstance(data,dict) or type(data.get('volume')) is not int or not 0<=data['volume']<=100:
         raise HTTPException(400,'Choose a volume from 0 to 100')
     return update_music(lambda c:c.update(volume=data['volume'],enabled=data.get('enabled') is True,shuffle=data.get('shuffle') is True))
 
 @app.post('/api/music/upload')
-def upload_music(file:UploadFile=File(...),u=Depends(require_admin)):
+def upload_music(file:UploadFile=File(...),u=Depends(require_media_manager)):
     name=safe_media_filename(file.filename or '')
     if not name.lower().endswith('.mp3'): raise HTTPException(415,'Select an MP3 file')
     folder=ROOT/'music';folder.mkdir(exist_ok=True)
@@ -5498,7 +5538,7 @@ def upload_music(file:UploadFile=File(...),u=Depends(require_admin)):
         raise
 
 @app.delete('/api/music/{ident}')
-def remove_music(ident:str,u=Depends(require_admin)):
+def remove_music(ident:str,u=Depends(require_media_manager)):
     if not re.fullmatch('[a-zA-Z0-9_-]{24}',ident):raise HTTPException(404)
     def remove(cfg):
         cfg['tracks']=[t for t in cfg['tracks'] if t['id']!=ident]
@@ -5533,7 +5573,7 @@ def display_file(path:str):
     return FileResponse(target,media_type=mimetypes.guess_type(target.name)[0] or 'application/octet-stream',headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
 
 @app.post('/api/playback/selection')
-async def save_photo_selection(req:Request,u=Depends(require_admin)):
+async def save_photo_selection(req:Request,u=Depends(require_media_manager)):
     birthday_access(u)
     if req.headers.get('x-photoview')!='selection':raise HTTPException(403)
     payload=await req.json()
@@ -5561,7 +5601,7 @@ async def save_photo_selection(req:Request,u=Depends(require_admin)):
     return dict(paths=[item['path'] for item in current],playlist=playlist_id(current))
 
 @app.post('/api/playback/settings')
-async def save_playback_settings(req:Request,u=Depends(require_admin)):
+async def save_playback_settings(req:Request,u=Depends(require_media_manager)):
     data=await req.json(); folders=data.get('folders',[])
     if not isinstance(folders,list) or not all(isinstance(name,str) for name in folders): raise HTTPException(400,'Choose valid media folders')
     try: interval=int(data.get('interval',15))
@@ -5609,7 +5649,7 @@ async def save_playback_settings(req:Request,u=Depends(require_admin)):
     return {'ok':True,'settings':config}
 
 @app.post('/api/preview/overlay')
-async def save_preview_overlay(req:Request,u=Depends(require_admin)):
+async def save_preview_overlay(req:Request,u=Depends(require_media_manager)):
     data=await req.json(); fields=data.get('fields',[]); enabled=bool(data.get('enabled'))
     if not isinstance(fields,list) or not all(isinstance(field,str) and field in METADATA_OVERLAY_FIELDS for field in fields):
         raise HTTPException(400,'Choose valid metadata fields')
@@ -5841,7 +5881,7 @@ async def receive_web_upload(sender,file,save_as,u,state=None):
     return {'id':ident,'state':'pending'}
 
 @app.get('/api/submissions/{ident}/preview')
-def preview_submission(ident:int,u=Depends(require_admin)):
+def preview_submission(ident:int,u=Depends(require_media_manager)):
     with connect() as db: row=db.execute('SELECT filename,stored_name FROM submissions WHERE id=? AND state="pending"',(ident,)).fetchone()
     if not row: raise HTTPException(404,'Pending image not found')
     source=(PENDING/row['stored_name']).resolve()
@@ -6126,7 +6166,7 @@ def usb_import(req:Request,u=Depends(require_admin)):
     result=import_usb_files(u['username']); audit(u['username'],'usb_scan',f"{result['added']} imported from {len(result['drives'])} mounted drive(s)"); return result
 
 @app.post('/api/submissions/approve-all')
-def approve_all_submissions(u=Depends(require_admin)):
+def approve_all_submissions(u=Depends(require_media_manager)):
     with connect() as db: rows=db.execute('SELECT * FROM submissions WHERE state="pending" ORDER BY id').fetchall()
     moved=[];new_albums=set()
     try:
@@ -6156,7 +6196,7 @@ def approve_all_submissions(u=Depends(require_admin)):
     return {'ok':True,'approved':len(moved)}
 
 @app.post('/api/submissions/{ident}/review')
-async def review_submission(ident:int,req:Request,u=Depends(require_admin)):
+async def review_submission(ident:int,req:Request,u=Depends(require_media_manager)):
     data=await req.json(); state=data.get('state')
     return review_stored_submission(ident,state,u['username'])
 
@@ -6574,7 +6614,7 @@ def download_log(u=Depends(require_admin)):
     return Response(out.getvalue(),media_type='text/csv',headers={'Content-Disposition':'attachment; filename="photoview-activity.csv"'})
 
 @app.get('/api/activity/logs')
-def activity_logs(all:bool=False,u=Depends(current_user)):
+def activity_logs(all:bool=False,u=Depends(require_admin)):
     with connect() as db:
         rows=db.execute('SELECT at,actor,action,detail FROM audit ORDER BY id DESC'+(' LIMIT 5000' if all else ' LIMIT 20')).fetchall()
     events=[{'at':format_timestamp(row['at']),'actor':row['actor'],'action':row['action'],'detail':row['detail']} for row in rows]

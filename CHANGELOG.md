@@ -1,5 +1,10 @@
 # Changes
 
+## 0.9.33.110
+
+- Regular accounts can choose passwords of at least six characters; Admin retains twelve. Added My account, role-specific first-login forms and forced password change on promotion to Admin.
+- Added Photo manager for media/folder management, approval and playback; existing View only remains available. Added an Accounts permissions table and server-side restrictions on system/account pages and APIs. Existing account roles/passwords are preserved.
+
 ## 0.9.33.109
 
 - Added rotating playback/HDMI/browser logs, minute heartbeat summaries, missing/restored player reports, non-advancing video warnings, browser/script/media errors and display-service changes. Important faults also enter System logs.
