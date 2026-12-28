@@ -1,5 +1,10 @@
 # Changes
 
+## 0.9.33.101
+
+- Added green ticks for confirmed uploads in the batch list and upload log, including uploads awaiting approval. Uploading, failed and unconfirmed files have distinct indicators.
+- A full transfer bar alone never marks a file received; the server must confirm receipt. Existing upload-history entries also show received/failed indicators.
+
 ## 0.9.33.100
 
 - Sign-in page displays the installed build version for standard and light profiles.

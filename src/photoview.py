@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.100"
+VERSION = "0.9.33.101"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -881,13 +881,14 @@ def upload_panel(user):
     history=[]
     for event in events:
         label,detail=upload_description(event)
-        history.append(f'<li><strong>{escape(label)}</strong> · {escape(detail)} · {escape(str(format_timestamp(event["at"])))}</li>')
+        state='received' if event['action']=='upload_received' else 'failed'
+        history.append(f'<li class="upload-result" data-upload-state="{state}"><strong>{escape(label)}</strong> · {escape(detail)} · {escape(str(format_timestamp(event["at"])))}</li>')
     if user['role']=='Admin':
         sender_control='<p><label><input id="upload-auto" type="checkbox" autocomplete="off" '+('checked' if automatic else '')+'> Auto-approve new uploads from all accounts</label> <span role="status" id="upload-auto-result"></span></p>'
         sender_control+='<label>Sender email <input id="sender" type="email" value="'+escape(user.get('email',''),quote=True)+'" required></label>'
     else:
         sender_control='<label>Your account email <input id="sender" type="email" value="'+escape(user.get('email',''),quote=True)+'" disabled></label><p>Your upload will be attributed to this account ' + ('and approved automatically.' if automatic else 'and wait for admin approval.')+'</p>'
-    return '''<h3>Upload photos and videos</h3><p>Photos up to 25 MB · MP4 and MOV videos up to 500 MB. MOV files are converted to MP4 on the Pi. Use H.264 video and AAC audio for reliable playback.</p>{{SENDER}}<p><label>Save as <input id="upload-name" type="text" maxlength="180" placeholder="Keep original filename" style="width:min(460px,90vw)"></label></p><div id="upload-drop" class="upload-drop" role="button" tabindex="0" aria-label="Choose or drop photos and videos">Drop photos and videos here, or click to choose files</div><input id="mediafile" type="file" multiple hidden accept=".jpg,.jpeg,.png,.bmp,.mp4,.mov,.heic,.heif,video/quicktime,image/jpeg,image/png,image/bmp,video/mp4"><button id="upload">Upload</button><p id="uploadresult" role="status">Choose one or more files to begin.</p><progress id="upload-progress" max="100" value="0" hidden aria-label="Upload progress" style="width:min(100%,34rem);height:20px"></progress><p id="upload-progress-text" role="status"></p><ol id="batch-results" hidden style="overflow-wrap:anywhere;max-height:16rem;overflow:auto"></ol><button type="button" hidden id="refresh-uploads">Refresh page and upload history</button><details class="import-history"><summary>Upload log</summary><h3>Your recent uploads</h3><ol id="upload-log" style="overflow-wrap:anywhere;max-height:18rem;overflow:auto">{{HISTORY}}</ol></details><script>(()=>{const file=document.querySelector("#mediafile"),drop=document.querySelector("#upload-drop"),name=document.querySelector("#upload-name"),button=document.querySelector("#upload"),result=document.querySelector("#uploadresult");
+    return '''<style>.upload-result::before{display:inline-flex;align-items:center;justify-content:center;width:1.2em;height:1.2em;margin-right:.4em;border-radius:50%;font-weight:700;line-height:1;content:"·";color:var(--sub)}.upload-result[data-upload-state="received"]::before{content:"✓";background:#16803d;color:white}.upload-result[data-upload-state="uploading"]::before{content:"↻";color:#38bdf8}.upload-result[data-upload-state="failed"]::before{content:"×";background:#b91c1c;color:white}.upload-result[data-upload-state="unconfirmed"]::before{content:"?";background:#a16207;color:white}</style><h3>Upload photos and videos</h3><p>Photos up to 25 MB · MP4 and MOV videos up to 500 MB. MOV files are converted to MP4 on the Pi. Use H.264 video and AAC audio for reliable playback.</p>{{SENDER}}<p><label>Save as <input id="upload-name" type="text" maxlength="180" placeholder="Keep original filename" style="width:min(460px,90vw)"></label></p><div id="upload-drop" class="upload-drop" role="button" tabindex="0" aria-label="Choose or drop photos and videos">Drop photos and videos here, or click to choose files</div><input id="mediafile" type="file" multiple hidden accept=".jpg,.jpeg,.png,.bmp,.mp4,.mov,.heic,.heif,video/quicktime,image/jpeg,image/png,image/bmp,video/mp4"><button id="upload">Upload</button><p id="uploadresult" role="status">Choose one or more files to begin.</p><progress id="upload-progress" max="100" value="0" hidden aria-label="Upload progress" style="width:min(100%,34rem);height:20px"></progress><p id="upload-progress-text" role="status"></p><ol id="batch-results" hidden style="overflow-wrap:anywhere;max-height:16rem;overflow:auto"></ol><button type="button" hidden id="refresh-uploads">Refresh page and upload history</button><details class="import-history"><summary>Upload log</summary><h3>Your recent uploads</h3><ol id="upload-log" style="overflow-wrap:anywhere;max-height:18rem;overflow:auto">{{HISTORY}}</ol></details><script>(()=>{const file=document.querySelector("#mediafile"),drop=document.querySelector("#upload-drop"),name=document.querySelector("#upload-name"),button=document.querySelector("#upload"),result=document.querySelector("#uploadresult");
 const list=document.getElementById('batch-results'),refresh=document.getElementById('refresh-uploads'),sender=document.getElementById('sender');
 function uploadWithProgress(form,progress){
  return new Promise((resolve,reject)=>{
@@ -931,7 +932,7 @@ function selectFiles(input){
  result.textContent=files.length+' selected · '+(files.reduce((n,f)=>n+f.size,0)/1048576).toFixed(2)+' MB';
  list.replaceChildren();list.hidden=false;
  for(const f of files){
-  const row=document.createElement('li');row.textContent=f.name+' · '+(f.size/1048576).toFixed(2)+' MB';list.append(row);
+  const row=document.createElement('li');row.className='upload-result';row.dataset.uploadState='queued';row.textContent=f.name+' · '+(f.size/1048576).toFixed(2)+' MB';list.append(row);
  }
 }
 file.onchange=()=>selectFiles(file.files);
@@ -952,10 +953,11 @@ button.onclick=async()=>{
  for(const [i,f] of files.entries()){
   const filename=files.length===1&&name.value.trim()||f.name,row=list.children[i];
   result.textContent='Uploading '+(i+1)+' of '+files.length+' · '+filename+' · Keep this page open.';
+  row.dataset.uploadState='uploading';
   row.textContent=filename+' · Uploading…';
   const format=f.name.includes('.')?f.name.split('.').pop().toUpperCase():'Unknown format';
   if(format==='MOV')row.textContent=filename+' · Uploading and converting MOV to MP4…';
-  let message;
+  let message,uploadState='unconfirmed';
   try{
    const form=new FormData();
    form.append('stream_result','true');form.append('progress_events','true');form.append('sender',email);form.append('file',f);form.append('save_as',files.length===1?name.value.trim():'');
@@ -990,12 +992,14 @@ button.onclick=async()=>{
      }
     }
    }else data=await response.json().catch(()=>null);
-   if(!response.ok||data?.detail)message='Failed · '+(data?.detail||'HTTP '+response.status);
+   if(!response.ok||data?.detail){uploadState='failed';message='Failed · '+(data?.detail||'HTTP '+response.status)}
    else if(!data?.id)message='Unconfirmed · Check Pending before retrying';
-   else{received++;message='Received · #'+data.id+(data.state==='approved'?' · Auto-approved':data.warning?' · Pending approval (automatic approval failed)':' · Pending approval')}
+   else{uploadState='received';received++;message='Received · #'+data.id+(data.state==='approved'?' · Auto-approved':data.warning?' · Pending approval (automatic approval failed)':' · Pending approval')}
   }catch(error){message='Unconfirmed · Check your connection and Pending before retrying'}
+  row.dataset.uploadState=uploadState;
   row.textContent=filename+' · '+(format==='MOV'&&message.startsWith('Received')?'MOV → MP4 · 100%':format)+' · '+message;
   const log=document.getElementById('upload-log'),entry=document.createElement('li');
+  entry.className='upload-result';entry.dataset.uploadState=uploadState;
   entry.textContent=row.textContent+' · '+new Date().toLocaleString();
   document.getElementById('empty-uploads')?.remove();log.prepend(entry);
   if(log.children.length>20)log.lastElementChild.remove();
