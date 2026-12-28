@@ -1,0 +1,4 @@
+fastapi
+uvicorn[standard]
+python-multipart
+Pillow>=10.0

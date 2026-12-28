@@ -1,0 +1,575 @@
+"""Admin-only signed updates, clean installation and encrypted recovery."""
+import hashlib, json, os, re, shutil, sqlite3, subprocess, tempfile, threading, time, zipfile
+from contextlib import closing
+from pathlib import Path
+from secrets import token_hex
+from fastapi import Depends, HTTPException, Request
+from fastapi.responses import FileResponse
+import recovery as rec
+
+ROOT, WORK = rec.ROOT, rec.WORK
+EXPORT = WORK/'exports'
+LOCK = threading.Lock()
+STATE = {}
+RESERVE = 256*1024**2
+SIGNER='release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFcor8ZzMlYIw9RGGKP3uKMSBYDqYkD4ea+FAU7MogGs'
+FILES={'photoview.py','maintenance.py'}
+PACK={'release.json','release.json.sig'}|FILES
+DATA=('photoview.db','media','pending','music','mailbox.key')
+
+def check(ok,msg):
+    if not ok:raise ValueError(msg)
+
+def space(n):
+    check(shutil.disk_usage(ROOT).free>n+RESERVE,'Not enough free space on the Pi. Download and remove old exports first.')
+
+def digest(path):
+    with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+
+def number(v):
+    check(isinstance(v,str) and re.fullmatch(r'[0-9]+(?:[.][0-9]+){2,4}',v),'Invalid release version.')
+    return tuple(map(int,v.split('.')))
+
+def verify_release(package):
+    with zipfile.ZipFile(package) as z:
+        check(len(z.infolist())==4 and set(z.namelist())==PACK and sum(i.file_size for i in z.infolist())<24*1024**2,'Invalid update contents.')
+        raw=z.read('release.json')
+        with tempfile.TemporaryDirectory(dir=WORK) as tmp:
+            keys=Path(tmp)/'trusted'
+            keys.write_text(SIGNER+chr(10))
+            sig=Path(tmp)/'signature'
+            sig.write_bytes(z.read('release.json.sig'))
+            p=subprocess.run(['ssh-keygen','-Y','verify','-f',str(keys),'-I','release','-n','photoview','-s',str(sig)],input=raw,capture_output=True,timeout=10)
+            check(not p.returncode,'Untrusted update signature.')
+        meta=json.loads(raw)
+        check(meta['format']==1 and set(meta['files'])==FILES,'Unsupported release.')
+        number(meta['version'])
+        for name in FILES:
+            data=z.read(name)
+            check(hashlib.sha256(data).hexdigest()==meta['files'][name],'Update file failed verification.')
+            compile(data,name,'exec')
+    return meta['version']
+
+def unpack_release(package,dest):
+    with zipfile.ZipFile(package) as z:
+        for name in FILES:(dest/name).write_bytes(z.read(name))
+    shutil.copyfile(package,dest/'release.pvu')
+
+def records():
+    result={}
+    for name in DATA[1:]:
+        p=ROOT/name
+        if not p.exists():continue
+        check(not p.is_symlink(),'Cannot back up linked folders.')
+        for f in ([p] if p.is_file() else p.rglob('*')):
+            check(not f.is_symlink(),'Cannot back up symbolic links.')
+            stat=f.stat()
+            result[f.relative_to(ROOT).as_posix()]=[stat.st_size,stat.st_mtime_ns,f.is_dir()]
+    return result
+
+def dbcheck(path):
+    with closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+        check(db.execute('PRAGMA integrity_check').fetchone()==('ok',),'Database integrity check failed.')
+        check(db.execute("select count(*) from users where role='Admin' and active=1").fetchone()[0]>0,'No active administrator in backup.')
+        return {table:db.execute('SELECT count(*) FROM '+table).fetchone()[0] for table in ('users','birthdays','submissions')}
+
+def crypt(source,target,password,decrypt=False):
+    check(isinstance(password,str) and 12<=len(password)<=256 and not any(c in password for c in '\r\n\0'),'Use a password of 12 to 256 characters.')
+    with tempfile.TemporaryDirectory(dir=WORK) as home:
+        args=['gpg','--homedir',home,'--no-options','--batch','--pinentry-mode','loopback','--passphrase-fd','0','--no-symkey-cache','--output',str(target)]
+        args+=['--max-output',str(shutil.disk_usage(ROOT).free-RESERVE),'--decrypt'] if decrypt else ['--cipher-algo','AES256','--compress-algo','none','--symmetric']
+        proc=subprocess.run(args+[str(source)],input=password.encode()+b'\n',capture_output=True)
+        check(not proc.returncode,'Incorrect password or damaged backup.' if decrypt else 'Backup encryption failed.')
+
+def make_backup(target,password,version,tmp):
+    check(verify_release(ROOT/'release.pvu')==version,'Installed release package is missing or outdated.')
+    original=records()
+    space(2*(sum(x[0] for x in original.values())+(ROOT/'photoview.db').stat().st_size+3000000))
+    snapshot=tmp/'photoview.db'
+    archive=tmp/'snapshot.zip'
+    with closing(sqlite3.connect(ROOT/'photoview.db')) as db:
+        with closing(sqlite3.connect(snapshot)) as copy:db.backup(copy)
+    counts=dbcheck(snapshot)
+    with zipfile.ZipFile(archive,'w',allowZip64=True) as z:
+        z.write(snapshot,'photoview.db')
+        z.write(ROOT/'release.pvu','release.pvu')
+        for name in original:z.write(ROOT/name,name)
+        z.writestr('info.json',json.dumps(dict(format=1,version=version,at=time.strftime('%Y-%m-%d %H:%M'),counts=counts)))
+    check(records()==original,'Files changed during backup. Pause imports and try again.')
+    crypt(archive,target,password)
+
+def stage_backup(package,password,tmp,version):
+    archive=tmp/'snapshot.zip'
+    space(package.stat().st_size*2)
+    crypt(package,archive,password,True)
+    dest=rec.NEW
+    with zipfile.ZipFile(archive) as z:
+        check(len(set(z.namelist()))==len(z.infolist()),'Duplicate archive paths.')
+        space(sum(i.file_size for i in z.infolist()))
+        check(z.getinfo('info.json').file_size<4096,'Invalid backup metadata.')
+        meta=json.loads(z.read('info.json'))
+        check(meta['format']==1,'Unsupported backup format.')
+        for item in z.infolist():
+            name=item.filename
+            if name=='info.json':continue
+            p=Path(name)
+            check(not p.is_absolute() and '..' not in p.parts and (name in ('photoview.db','mailbox.key','release.pvu') or p.parts[0] in ('media','music','pending')),'Invalid backup path.')
+            if item.is_dir():
+                (dest/p).mkdir(parents=True,exist_ok=True)
+                continue
+            (dest/p).parent.mkdir(parents=True,exist_ok=True)
+            with z.open(item) as src,(dest/p).open('xb') as out:shutil.copyfileobj(src,out,1024*1024)
+    for d in ('media','pending','music'):(dest/d).mkdir(exist_ok=True)
+    saved=verify_release(dest/'release.pvu')
+    check(saved==meta['version'],'Backup release mismatch.')
+    code=number(saved)>=number(version)
+    if code:
+        with zipfile.ZipFile(dest/'release.pvu') as z:
+            for name in FILES:(dest/name).write_bytes(z.read(name))
+    if (dest/'mailbox.key').exists():(dest/'mailbox.key').chmod(0o600)
+    counts=dbcheck(dest/'photoview.db')
+    with closing(sqlite3.connect(dest/'photoview.db')) as db:
+        for row in db.execute("SELECT stored_name FROM submissions WHERE state='pending'"):
+            check(Path(row[0]).name==row[0] and (dest/'pending'/row[0]).is_file(),'Backup missing pending media.')
+    summary=f"Backup {meta['at']} · v{saved} · {counts['users']} accounts · {counts['birthdays']} birthdays · {sum(p.is_file() for p in (dest/'media').rglob('*'))} media files."
+    return dict(restore=True,code=code,version=saved if code else version,summary=summary)
+
+def clean_install(target,version):
+    check(verify_release(ROOT/'release.pvu')==version,'Release package mismatch.')
+    space(400*1024**2)
+    with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
+        for name in ('release.pvu','recovery.py','birthday-balloons.jpg','birthday-gold.jpg','face-tools/face_worker.py'):
+            z.write(ROOT/name,name)
+        with zipfile.ZipFile(ROOT/'release.pvu') as release:
+            for name in FILES:z.writestr(name,release.read(name))
+        for folder in ('kit','face-tools/models','.venv/lib/python3.13/site-packages','face-tools/venv/lib/python3.13/site-packages'):
+            base=ROOT/folder
+            check(base.is_dir(),'Base installer components are missing.')
+            for f in base.rglob('*'):
+                if f.is_file() and not f.is_symlink() and '__pycache__' not in f.parts and f.suffix!='.pyc':
+                    z.write(f,f.relative_to(ROOT).as_posix())
+        z.writestr('START HERE.txt',(ROOT/'kit/README.txt').read_text())
+
+def usb_sources(roots):
+    found={}
+    for drive in roots():
+        for path in drive.iterdir():
+            if path.suffix.lower() not in ('.pvu','.pvb') or path.is_symlink() or not path.is_file():continue
+            info=path.stat()
+            key=hashlib.sha256(os.fsencode(str((path,info.st_ino,info.st_size,info.st_mtime_ns)))).hexdigest()
+            found[key]=path
+    return found
+
+def clear_stage():
+    if rec.NEW.exists():shutil.rmtree(rec.NEW)
+    rec.NEW.mkdir(mode=0o700)
+
+from urllib.request import Request as WebRequest, build_opener, HTTPRedirectHandler
+from urllib.parse import urlsplit
+from urllib.error import HTTPError
+
+GH_FILE=WORK/'github.json'
+GH_LOCK=threading.Lock()
+GH_LIMIT=25*1024**2
+
+class GithubRedirect(HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        u=urlsplit(newurl)
+        check(u.scheme=='https' and u.netloc in ('api.github.com','github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'),'Unexpected GitHub redirect.')
+        return super().redirect_request(req,fp,code,msg,headers,newurl)
+
+def gh_read(url,limit):
+    req=WebRequest(url,headers={'User-Agent':'PhotoView-Updater'})
+    with build_opener(GithubRedirect).open(req,timeout=15) as res:
+        if limit==GH_LIMIT:
+            total=int(res.headers.get('Content-Length') or 0)
+            check(total<=limit,'Package too large.')
+            raw=bytearray()
+            start=time.monotonic()
+            while len(raw)<=limit:
+                if time.monotonic()-start>90:raise TimeoutError()
+                chunk=res.read(32768)
+                if not chunk:break
+                raw.extend(chunk)
+                pct=min(100,len(raw)*100//total) if total else None
+                with LOCK:STATE.update(percent=pct,message='Downloading update · '+(str(pct)+'%' if total else str(len(raw)//1024)+' KB'))
+            check(not total or len(raw)==total,'Incomplete download.')
+        else:raw=res.read(limit+1)
+        check(len(raw)<=limit,'GitHub response too large.')
+        return raw
+
+def gh_state():
+    if GH_FILE.exists():return json.loads(GH_FILE.read_text())
+    return dict(repo='',auto=True,install=False,message='Save a public repository to start checking for releases.')
+
+def gh_check(version,state):
+    repo=state['repo']
+    result=dict(repo=repo,auto=state['auto'],install=state.get('install',False),checked=int(time.time()))
+    if state.get('attempted'):result['attempted']=state['attempted']
+    try:
+        meta=json.loads(gh_read(f'https://api.github.com/repos/{repo}/releases/latest',2*1024**2))
+        tag=meta['tag_name']
+        v=tag.removeprefix('v')
+        number(v)
+        check(not meta['draft'] and not meta['prerelease'],'Stable releases only.')
+        name=f'PhotoView-{v}.pvu'
+        check(any(a['name']==name and 0<a['size']<=GH_LIMIT for a in meta['assets']),'No matching package.')
+        result.update(tag=tag,latest=v,message='Update available' if number(v)>number(version) else 'Up to date')
+    except HTTPError as e:
+        result['message']='No public release found. Check the repository and release.' if e.code==404 else f'GitHub returned HTTP {e.code}. Try again later.'
+    except OSError:result['message']='Cannot reach GitHub. Check the internet connection.'
+    except Exception:result['message']='Expected a stable version tag and matching PhotoView-<version>.pvu file.'
+    rec.write(GH_FILE,result)
+    return result
+
+def gh_auto_install(version,run):
+    if not os.environ.get('PHOTOVIEW_MANAGED'):return
+    with GH_LOCK:
+        s=gh_state()
+        if not (s.get('repo') and s.get('auto') and s.get('install') and s.get('latest')):return
+        release=s['repo']+'@'+s['latest']
+        if number(s['latest'])<=number(version) or s.get('attempted')==release:return
+        with LOCK:
+            if STATE.get('busy') or STATE.get('job') or STATE.get('upload') or rec.JOB.exists() or rec.ACTIVE.exists():return
+            # Persist before installing so a failed startup cannot cause an update loop.
+            s['attempted']=release
+            rec.write(GH_FILE,s)
+            STATE.update(busy=True,github=True,message='Automatically downloading verified update…')
+    run('update',dict(github=release),'automatic')
+    with LOCK:
+        job=STATE.get('job')
+        if not job or STATE.get('owner')!='automatic' or job.get('version')!=s['latest']:return
+        rec.write(rec.JOB,job)
+        STATE.clear()
+        STATE.update(busy=True,github=True,message='Automatic update verified. Restarting PhotoView…')
+        threading.Timer(1.5,os._exit,args=(75,)).start()
+
+def gh_loop(version,run):
+    while True:
+        try:
+            with GH_LOCK:
+                s=gh_state()
+                age=time.time()-s.get('checked',0)
+                if s['repo'] and s['auto'] and (age<0 or age>=(86400 if s.get('latest') else 3600)):
+                    gh_check(version,s)
+            gh_auto_install(version,run)
+        except Exception:pass
+        time.sleep(300)
+
+def gh_download(package,requested):
+    s=gh_state()
+    check(s.get('latest') and requested==s['repo']+'@'+s['latest'],'Release changed. Check again.')
+    space(GH_LIMIT)
+    url="https://github.com/{repo}/releases/download/{tag}/PhotoView-{latest}.pvu".format(**s)
+    try:package.write_bytes(gh_read(url,GH_LIMIT))
+    except OSError:raise ValueError('Download failed. Check the network and release.')
+    return s['latest']
+
+
+def register(app,admin,roots,version):
+    WORK.mkdir(exist_ok=True,mode=0o700)
+    EXPORT.mkdir(exist_ok=True,mode=0o700)
+    incoming=WORK/'incoming'
+    def guard(req:Request,u=Depends(admin)):
+        if u.get('must_change') or req.headers.get('x-photoview')!='maintenance':raise HTTPException(403,'Admin session required.')
+        return u['username']
+
+    @app.get('/api/maintenance/github')
+    def github(user=Depends(guard)):
+        s=gh_state()
+        if s.get('latest'):
+            s['available']=number(s['latest'])>number(version)
+            s['message']='Update available' if s['available'] else 'Up to date'
+        return s
+
+    @app.post('/api/maintenance/github')
+    def github_save(data:dict,user=Depends(guard)):
+        repo=str(data.get('repo','')).strip().removeprefix('https://github.com/').rstrip('/').removesuffix('.git')
+        if repo and (not re.fullmatch(r'[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}',repo) or repo.split('/')[1] in ('.','..')):
+            raise HTTPException(400,'Enter owner/repository or a public GitHub repository URL.')
+        with GH_LOCK:
+            state=dict(repo=repo,auto=bool(data.get('auto')),install=bool(data.get('install')))
+            if state['install'] and not state['auto']:raise HTTPException(400,'Enable daily checks for automatic installation.')
+            if state['install'] and not os.environ.get('PHOTOVIEW_MANAGED'):raise HTTPException(409,'Service recovery hooks are required for automatic installation.')
+            previous=gh_state()
+            if previous.get('attempted') and previous.get('repo')==repo:state['attempted']=previous['attempted']
+            if repo:gh_check(version,state)
+            else:rec.write(GH_FILE,dict(**state,message='No repository configured.'))
+            return github(user)
+
+
+
+    def exports():
+        return {p.name:p for p in EXPORT.iterdir() if p.is_file() and p.suffix in ('.zip','.pvb') and not p.is_symlink()}
+
+    @app.get('/api/maintenance/status')
+    def status(user=Depends(guard)):
+        state=dict(STATE)
+        if not state and rec.RESULT.exists():state=json.loads(rec.RESULT.read_text())
+        if state.get('owner')!=user:state.pop('token',None)
+        state['exports']=[dict(name=p.name,size=p.stat().st_size) for p in sorted(exports().values(),reverse=True)]
+        return state
+
+    @app.get('/api/maintenance/usb')
+    def usb(user=Depends(guard)):
+        return [dict(key=k,name=p.name,size=p.stat().st_size) for k,p in usb_sources(roots).items()]
+
+    @app.get('/api/maintenance/download/{name}')
+    def download(name:str,u=Depends(admin)):
+        p=exports().get(name)
+        if not p or u.get('must_change'):raise HTTPException(404)
+        return FileResponse(p,filename=name,headers={'Cache-Control':'no-store'})
+
+    def idle():
+        if STATE.get('busy') or rec.JOB.exists() or rec.ACTIVE.exists():raise HTTPException(409,'Maintenance already in progress.')
+
+    @app.post('/api/maintenance/chunk')
+    async def chunk(req:Request,offset:int,token:str,user=Depends(guard)):
+        raw=await req.body()
+        if not 0<len(raw)<=8*1024**2:raise HTTPException(400,'Invalid chunk.')
+        with LOCK:
+            idle()
+            if offset==0:
+                STATE.clear()
+                STATE.update(owner=user,upload=token_hex(20))
+                incoming.unlink(missing_ok=True)
+            if STATE.get('owner')!=user or not STATE.get('upload') or (offset and (STATE.get('upload')!=token or incoming.stat().st_size!=offset)):
+                raise HTTPException(409,'Upload interrupted. Select the file again.')
+            if shutil.disk_usage(ROOT).free<len(raw)+RESERVE:raise HTTPException(400,'Not enough free space.')
+            with incoming.open('ab') as f:f.write(raw)
+            return {'token':STATE['upload']}
+
+    def run(action,data,user):
+        out={}
+        try:
+            with tempfile.TemporaryDirectory(dir=WORK) as tmp:
+                folder=Path(tmp)
+                if action in ('backup','clean'):
+                    file=folder/'export'
+                    suffix='.pvb' if action=='backup' else '.zip'
+                    if action=='backup':make_backup(file,data.get('password'),version,folder)
+                    else:clean_install(file,version)
+                    name='PhotoView-'+action+'-'+version+time.strftime('-%Y%m%d-%H%M%S')+suffix
+                    file.rename(EXPORT/name)
+                    out=dict(message='Ready to download · '+name)
+                else:
+                    clear_stage()
+                    package=folder/'package'
+                    expected=None
+                    if data.get('github'):
+                        with LOCK:STATE.update(message='Connecting to GitHub…')
+                    if action=='update' and data.get('github'):expected=gh_download(package,data['github'])
+                    elif data.get('usb'):
+                        source=usb_sources(roots).get(data['usb'])
+                        check(source and source.suffix.lower()==('.pvu' if action=='update' else '.pvb'),'USB file unavailable. Scan again.')
+                        space(source.stat().st_size)
+                        with os.fdopen(os.open(source,os.O_RDONLY|os.O_NOFOLLOW),'rb') as src,package.open('xb') as dst:shutil.copyfileobj(src,dst,1024*1024)
+                    else:incoming.rename(package)
+                    if action=='update':
+                        if expected:
+                            with LOCK:STATE.update(percent=None,message='Download complete · Checking signature and version…')
+                        target=verify_release(package)
+                        check(expected is None or target==expected,'Signed version differs from the GitHub release.')
+                        check(number(target)>number(version),'This update is not newer than the installed version.')
+                        space((ROOT/'photoview.db').stat().st_size+25000000)
+                        unpack_release(package,rec.NEW)
+                        job=dict(restore=False,code=True,version=target,summary='Verified release v'+target)
+                    else:job=stage_backup(package,data.get('password'),folder,version)
+                    out=dict(message=job['summary'],job=job,token=token_hex(20),owner=user)
+        except Exception as exc:
+            if action in ('restore','update'):shutil.rmtree(rec.NEW,ignore_errors=True)
+            out={'message':('Could not complete · '+(str(exc)[:200] if isinstance(exc,(ValueError,OSError,zipfile.BadZipFile)) else 'Check the package, password and free space.'))}
+        finally:
+            with LOCK:STATE.clear();STATE.update(out,github=bool(data.get('github')))
+
+    threading.Thread(target=gh_loop,args=(version,run),daemon=True,name='github-check').start()
+
+    @app.post('/api/maintenance/action')
+    def action(data:dict,user=Depends(guard)):
+        op=data.get('action')
+        with LOCK:
+            idle()
+            if op=='delete':
+                path=exports().get(data.get('name'))
+                if not path:raise HTTPException(404)
+                path.unlink()
+                return {'ok':True}
+            if op in ('apply','cancel'):
+                if not STATE.get('job') or STATE.get('owner')!=user or not data.get('token') or data['token']!=STATE.get('token'):raise HTTPException(409,'Verify the package again.')
+                if op=='cancel':
+                    clear_stage();STATE.clear();return {'ok':True}
+                job=STATE['job']
+                if data.get('confirm')!=('RESTORE' if job['restore'] else 'UPDATE'):raise HTTPException(400,'Confirmation does not match.')
+                if not os.environ.get('PHOTOVIEW_MANAGED'):raise HTTPException(409,'Service recovery hooks are required.')
+                rec.write(rec.JOB,job)
+                STATE.clear();STATE.update(busy=True,message='Restarting PhotoView…')
+                threading.Timer(1.5,os._exit,args=(75,)).start()
+                return {'restart':True}
+            if op not in ('backup','restore','update','clean'):raise HTTPException(400,'Unknown task.')
+            if op in ('restore','update') and not data.get('usb') and not (op=='update' and data.get('github')):
+                if not STATE.get('upload') or STATE['upload']!=data.get('token') or STATE['owner']!=user:raise HTTPException(409,'Upload the file first.')
+            STATE.clear();STATE.update(busy=True,github=bool(data.get('github')),message={'backup':'Creating encrypted backup…','clean':'Building clean installer…','update':'Verifying release…','restore':'Checking and staging backup…'}[op])
+            threading.Thread(target=run,args=(op,data,user),daemon=True).start()
+            return {'ok':True}
+
+def panel(version):
+    return r"""<h2>Maintenance</h2>
+<style>
+#maint{max-width:1000px}#maint [hidden]{display:none!important}
+#maint nav{display:flex;flex-wrap:wrap;gap:6px;margin:16px 0;width:auto;position:static;background:none;padding:0}
+#maint button[aria-pressed=false],#maint .quiet{background:transparent;border:1px solid var(--line);color:var(--text)}
+#maint article,#maint aside{display:block;position:static;width:auto;background:var(--field);padding:18px;border-radius:14px;border:1px solid var(--line);margin:14px 0;overflow-wrap:anywhere}
+#maint h3{margin:0 0 8px}#maint input,#maint select{max-width:100%;box-sizing:border-box}
+#maint label{display:block;margin:12px 0}#maint .file{display:flex;align-items:center;flex-wrap:wrap;gap:12px;border-bottom:1px solid var(--line);padding:12px 0}
+#maint .file a{flex:1;overflow-wrap:anywhere}#maint p{line-height:1.5}
+</style>
+<div id="maint"><small>Installed vVERSION_NUMBER · FREE_SPACE GB free on the Pi</small> <a href="/api/maintenance/health" target="_blank" rel="noopener">View health log</a>
+<nav aria-label="Maintenance tasks"><button data-page="update">Updates</button><button data-page="backup">Full backup</button><button data-page="restore">Restore</button><button data-page="clean">Clean install</button></nav>
+<article><div id="m-update"><h3>GitHub updates</h3>
+<label>Public GitHub repository <input id="m-repo" placeholder="owner/repository" style="width:min(100%,26rem)"></label>
+<p><label><input type="checkbox" id="m-auto" checked> Check daily for stable releases</label></p>
+<p><label><input type="checkbox" id="m-install"> Automatically install verified updates</label></p>
+<button id="m-check" class="quiet">Save and check now</button>
+<p id="m-ghstate" role="status"></p>
+<button id="m-get" hidden>Download and verify</button>
+<p><small>Automatic installation downloads signed stable releases and restarts PhotoView. Leave it off to install manually. Failed releases are not retried automatically. Clear the repository and save to disconnect.</small></p>
+<hr><h3>USB or local update</h3><p>Use a signed .pvu release. PhotoView checks its signature and version before you install. Your albums, accounts and settings stay in place.</p></div>
+<div id="m-backup" hidden><h3>Full encrypted backup</h3><p>Includes the app release, accounts, settings, photos, videos, pending uploads, music, people, events, logs and mailbox credentials. Keep your password safe. It cannot be recovered.</p><p>Download the backup and a clean installer for recovery on a replacement Pi. Device settings such as Wi-Fi, OS and TLS certificates stay on the device.</p></div>
+<div id="m-clean" hidden><h3>Set up another Raspberry Pi</h3><p>Creates a separate installer ZIP for a matching Raspberry Pi OS setup. Includes the application, Python packages and face models. No accounts, photos, personal settings or passwords are copied.</p><p>Follow START HERE.txt on the new Pi. Setup creates one admin with a temporary password. This Pi is unchanged.</p></div>
+<div id="m-restore" hidden><h3>Restore a full backup</h3><p>Use a trusted .pvb backup. Restoring replaces this library, accounts and settings. Download a current backup first. You will sign in with an account from the backup. Newer installed software is retained.</p></div>
+<div id="m-source"><label>USB file <select id="m-usb"><option value="">Choose a file on this computer</option></select></label><button class="quiet" id="m-scan">Scan USB</button> <small id="m-found"></small>
+<p>Put the file at the top level of a FAT or exFAT drive, or choose it below.</p><input type="file" id="m-file"></div>
+<div id="m-secret" hidden><label>Backup password <input type="password" autocomplete="new-password" id="m-pass" placeholder="12 or more characters"></label>
+<label id="m-repeat">Repeat password <input type="password" autocomplete="new-password" id="m-pass2"></label>
+<label style="display:flex;align-items:center;gap:8px;width:fit-content;cursor:pointer"><input type="checkbox" id="m-reveal" style="width:1.15rem;height:1.15rem;margin:0"> Show password</label>
+<small id="m-hint"></small><br>
+<small>Use HTTPS on a trusted network for passwords and downloads.</small></div>
+<p><button id="m-run">Verify update</button></p></article>
+<div id="m-feedback"><progress id="m-progress" aria-label="Update progress" style="width:100%;accent-color:var(--accent)" max="100" hidden></progress><p id="m-note" role="status"></p><p id="m-error" role="alert" class="status-error"></p>
+<article id="m-review" hidden><h3 id="m-title"></h3><p id="m-warning"></p><label id="m-label"></label><input id="m-confirm" autocomplete="off"> <button id="m-apply">Apply and restart</button> <button class="quiet" id="m-cancel">Cancel</button></article></div><div id="m-home"></div>
+<h3>Downloads on this Pi</h3><small>Save a copy off the Pi. Removing a download here does not affect your library.</small><div id="m-files"></div></div>
+<script>(()=>{
+const el=id=>document.getElementById('m-'+id),buttons=[...document.querySelectorAll('#maint [data-page]')];
+let mode='',token='',timer,working=false,staged=false;
+const names={update:'Verify update',backup:'Create encrypted backup',restore:'Check backup',clean:'Create clean installer'};
+function revealPassword(visible){
+ el('reveal').checked=visible;
+ for(const id of ['pass','pass2'])el(id).type=visible?'text':'password';
+}
+el('reveal').onchange=()=>revealPassword(el('reveal').checked);
+window.addEventListener('pagehide',()=>revealPassword(false));
+function show(page){
+ revealPassword(false);
+ el('hint').textContent=page==='backup'?'Save this password. You will need it to restore this backup.':'Enter the password chosen when this backup was created.';
+ mode=page;
+ for(const b of buttons){b.setAttribute('aria-pressed',String(b.dataset.page===page));el(b.dataset.page).hidden=b.dataset.page!==page}
+ el('secret').hidden=!['backup','restore'].includes(page);el('repeat').hidden=page!=='backup';
+ el('source').hidden=!['update','restore'].includes(page);el('file').accept=page==='update'?'.pvu':'.pvb';
+ el('file').value=el('pass').value=el('pass2').value=el('error').textContent='';
+ el('usb').replaceChildren(new Option('Choose a file on this computer',''));el('file').disabled=false;el('found').textContent='';
+ el('run').textContent=names[page];
+}
+async function api(path,data){
+ const headers={'X-PhotoView':'maintenance'};
+ const opts={headers,cache:'no-store',signal:AbortSignal.timeout(45000)};
+ if(data!==undefined){opts.method='POST';if(data instanceof Blob)opts.body=data;else{headers['Content-Type']='application/json';opts.body=JSON.stringify(data)}}
+ const r=await fetch('/api/maintenance/'+path,opts);
+ if(r.status===401){location.href='/account/login';throw Error('Sign in again.')}
+ const result=await r.json();if(!r.ok)throw Error(result.detail||'Request failed');return result;
+}
+let release='';
+function renderGit(s){
+ el('repo').value=s.repo;el('auto').checked=s.auto;el('install').checked=!!s.install;
+ el('ghstate').textContent=[s.message,s.latest?'v'+s.latest:'',s.checked?'Last checked '+new Date(s.checked*1000).toLocaleString():''].filter(Boolean).join(' · ');
+ release=s.available?s.repo+'@'+s.latest:'';
+ el('get').hidden=!release;
+}
+api('github').then(renderGit).catch(fail);
+for(const key of ['repo','auto','install'])el(key).oninput=()=>{el('get').hidden=true;el('ghstate').textContent='Save to apply changes.'};
+el('check').onclick=async()=>{
+ el('check').disabled=el('repo').disabled=el('auto').disabled=el('install').disabled=true;
+ el('get').hidden=true;el('ghstate').textContent='Checking…';el('error').textContent='';
+ try{renderGit(await api('github',{repo:el('repo').value,auto:el('auto').checked,install:el('install').checked}))}
+ catch(e){el('ghstate').textContent=e.message}
+ finally{el('check').disabled=el('repo').disabled=el('auto').disabled=el('install').disabled=false}
+};
+function feedback(github,busy,ready,pct){
+ const bar=el('progress');
+ (github && mode==='update'?el('get'):el('home')).after(el('feedback'));
+ bar.hidden=!busy&&!ready;
+ if(ready)bar.value=100;else if(Number.isFinite(pct))bar.value=pct;else bar.removeAttribute('value');
+ el('get').textContent=github&&ready?'Verified · Ready to install':github&&busy?'Update in progress…':'Download and verify';
+}
+el('get').onclick=async()=>{
+ feedback(true,true,false);
+ working=true;lock();el('error').textContent='';el('note').textContent='Downloading and verifying…';
+ try{await api('action',{action:'update',github:release});await status()}catch(e){fail(e)}
+};
+
+function fail(e){el('progress').hidden=true;el('get').textContent='Download and verify';el('error').textContent=e.message;working=false;lock()}
+function lock(){for(const b of [...buttons,el('get'),el('scan'),el('run')])b.disabled=working||staged}
+buttons.forEach(b=>b.onclick=()=>show(b.dataset.page));
+el('usb').onchange=()=>el('file').disabled=!!el('usb').value;
+el('scan').onclick=async()=>{
+ try{
+ const items=(await api('usb')).filter(f=>f.name.toLowerCase().endsWith(el('file').accept));
+ el('usb').replaceChildren(new Option('Choose a file on this computer',''),...items.map(f=>new Option(f.name,f.key)));
+ el('found').textContent=items.length?items.length+' matching files':'No matching files on mounted drives.';
+ if(items.length)el('usb').selectedIndex=1;el('usb').onchange()
+ }catch(e){fail(e)}
+};
+async function status(){
+ clearTimeout(timer);
+ const s=await api('status');working=!!s.busy;token=s.token;staged=!!token;lock();
+ el('note').textContent=[s.at,s.message].filter(Boolean).join(' · ');el('review').hidden=!staged;
+ feedback(s.github,working,staged,s.percent);
+ if(staged){
+ const restore=s.job.restore;
+ el('title').textContent=(restore?'Restore':'Update')+' · v'+s.job.version;
+ el('warning').textContent=restore?'This replaces the current library and accounts. Only proceed with a trusted backup.':'Ready to install. Enter UPDATE below and select Apply and restart, or cancel to unlock the download. Keep the Pi powered on.';
+ el('label').textContent='Type '+(restore?'RESTORE':'UPDATE')+' to confirm';el('confirm').value='';
+ }
+ el('files').replaceChildren();
+ for(const f of s.exports){
+ const row=document.createElement('div'),a=document.createElement('a'),del=document.createElement('button');
+ row.className='file';a.textContent=f.name+' · '+(f.size/1048576).toFixed(1)+' MB';a.href='/api/maintenance/download/'+encodeURIComponent(f.name);
+ del.className='quiet';del.textContent='Remove';del.disabled=working;
+ del.onclick=async()=>{if(confirm('Remove '+f.name+' from this Pi?'))try{await api('action',{action:'delete',name:f.name});await status()}catch(e){fail(e)}};
+ row.append(a,del);el('files').append(row);
+ }
+ if(working)timer=setTimeout(()=>status().catch(fail),s.github?350:2000)
+}
+el('run').onclick=async()=>{
+ if(working||staged)return;
+ working=true;lock();el('error').textContent='';
+ try{
+ const data={action:mode};
+ if(!el('secret').hidden){
+ revealPassword(false);
+ data.password=el('pass').value;
+ if(data.password.length<12)throw Error('Enter at least 12 characters.');
+ if(mode==='backup'&&data.password!==el('pass2').value)throw Error('Passwords do not match.');
+ }
+ if(!el('source').hidden){
+ data.usb=el('usb').value;
+ if(!data.usb){
+ const file=el('file').files[0];if(!file?.size||!file.name.toLowerCase().endsWith(el('file').accept))throw Error('Choose a '+el('file').accept+' file first.');
+ const size=4*1024*1024;
+ for(let offset=0;offset<file.size;offset+=size){
+ el('note').textContent='Uploading '+Math.floor(100*offset/file.size)+'%';
+ const r=await api('chunk?offset='+offset+'&token='+(data.token||''),file.slice(offset,offset+size));data.token=r.token;
+ }
+ }
+ }
+ await api('action',data);el('pass').value=el('pass2').value='';await status()
+ }catch(e){fail(e)}
+};
+for(const action of ['apply','cancel'])el(action).onclick=async()=>{
+ try{
+ const result=await api('action',{action,token,confirm:el('confirm').value});
+ if(result.restart){feedback(false,true,false);el('review').hidden=true;el('note').textContent='Restarting PhotoView. Sign in again and check Maintenance for the result.';setTimeout(()=>location.href='/account/login',18000)}
+ else await status()
+ }catch(e){fail(e)}
+};
+show(location.hash==='#backup'?'backup':'update');status().catch(fail);
+})();</script>""".replace('VERSION_NUMBER',version).replace('FREE_SPACE',f'{shutil.disk_usage(ROOT).free/1024**3:.1f}')
