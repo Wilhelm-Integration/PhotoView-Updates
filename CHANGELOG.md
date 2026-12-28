@@ -1,5 +1,11 @@
 # Changes
 
+## 0.9.33.109
+
+- Added rotating playback/HDMI/browser logs, minute heartbeat summaries, missing/restored player reports, non-advancing video warnings, browser/script/media errors and display-service changes. Important faults also enter System logs.
+- Added category, text and Problems only filters to System logs and the new diagnostics viewer.
+- Added automatically saved native-HDMI mirroring with output detection, compatible mode selection, single-output hardware messaging and layout rollback on failed verification. New installers include wlr-randr; existing dual-output Pis need that package once.
+
 ## 0.9.33.108
 
 - Update-check interval dropdown saves immediately, retains its choice after page navigation, and shows saving/saved/error feedback. Failed saves restore the previous value. Saving only the interval preserves other settings and last-check time, and does not contact GitHub.

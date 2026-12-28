@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.108"
+VERSION = "0.9.33.109"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -2534,6 +2534,9 @@ def health_loop():
     health.info('PhotoView %s started',VERSION)
     last=0
     while True:
+        try:
+            if 'display_health_tick' in globals():display_health_tick()
+        except Exception:health.exception('Display diagnostics check failed')
         try:log_maintenance_result()
         except (OSError,ValueError,sqlite3.Error):health.warning('Could not record maintenance result; will retry.')
         try:
@@ -4646,7 +4649,7 @@ for(const folder of document.querySelectorAll('.folder-drop')){
         level=row['value'] if row else 'INFO'
         options=''.join(f'<option value="{x}" {"selected" if x==level else ""}>{x}</option>' for x in ('INFO','DEBUG','TRACE'))
         usage=shutil.disk_usage(ROOT)
-        body='<h2>System health</h2><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:24px;flex-wrap:wrap"><div><p>Health, storage and service status.</p>'+f'<p>Disk free: {usage.free//(1024**3)} GB of {usage.total//(1024**3)} GB</p>'+'</div><div>'+f'<p>App version: {BUILD_VERSION}</p><p>System service: <code>photoview.service</code></p><p>Media path: <code>{escape(str(MEDIA))}</code></p>'+'</div></div><h2>Activity log</h2><p>INFO records important changes. DEBUG also records web requests, response codes, and duration. TRACE adds each button press for every signed-in user. Passwords, request bodies, and form values are never recorded.</p><label>Log level <select id="loglevel">'+options+'</select></label> <button id="savelevel">Save level</button> <span id="levelresult"></span> <a href="/api/log-download">Download activity log (CSV)</a><h3>Recent activity</h3><label>Show <select id="activity-count"><option value="false">Latest 20</option><option value="true">All entries</option></select></label><div id="activitylog"></div><script>document.querySelector("#savelevel").onclick=async()=>{let r=await fetch("/api/log-level",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({level:document.querySelector("#loglevel").value})}),x=await r.json();document.querySelector("#levelresult").textContent=r.ok?"Saved: "+x.level+" logging is active.":(x.detail||"Could not save level")};async function loadActivity(){let all=document.querySelector("#activity-count").value==="true",r=await fetch("/api/activity/logs?all="+all),x=await r.json(),box=document.querySelector("#activitylog");box.replaceChildren();let t=document.createElement("table");for(let a of x){let tr=document.createElement("tr");for(let v of [a.at,a.actor,a.action,a.detail]){let td=document.createElement("td");td.textContent=v;tr.append(td)}t.append(tr)}box.append(t)}document.querySelector("#activity-count").onchange=loadActivity;loadActivity();setInterval(()=>{if(!document.hidden)loadActivity()},5000);</script>'
+        body='<h2>System health</h2><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:24px;flex-wrap:wrap"><div><p>Health, storage and service status.</p>'+f'<p>Disk free: {usage.free//(1024**3)} GB of {usage.total//(1024**3)} GB</p>'+'</div><div>'+f'<p>App version: {BUILD_VERSION}</p><p>System service: <code>photoview.service</code></p><p>Media path: <code>{escape(str(MEDIA))}</code></p>'+'</div></div><h2>Activity log</h2><p>INFO records important changes. DEBUG also records web requests, response codes, and duration. TRACE adds each button press for every signed-in user. Passwords, request bodies, and form values are never recorded.</p><label>Log level <select id="loglevel">'+options+'</select></label> <button id="savelevel">Save level</button> <span id="levelresult"></span> <a href="/api/log-download">Download activity log (CSV)</a><h3>Recent activity</h3><label>Show <select id="activity-count"><option value="false">Latest 20</option><option value="true">All entries</option></select></label><div id="activitylog"></div><script>document.querySelector("#savelevel").onclick=async()=>{let r=await fetch("/api/log-level",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({level:document.querySelector("#loglevel").value})}),x=await r.json();document.querySelector("#levelresult").textContent=r.ok?"Saved: "+x.level+" logging is active.":(x.detail||"Could not save level")};async function loadActivity(){let all=document.querySelector("#activity-count").value==="true",r=await fetch("/api/activity/logs?all="+all),x=await r.json(),box=document.querySelector("#activitylog");box.replaceChildren();let t=document.createElement("table");for(let a of window.filterPhotoViewLogRows(x)){let tr=document.createElement("tr");for(let v of [a.at,a.actor,a.action,a.detail]){let td=document.createElement("td");td.textContent=v;tr.append(td)}t.append(tr)}box.append(t)}document.querySelector("#activity-count").onchange=loadActivity;loadActivity();setInterval(()=>{if(!document.hidden)loadActivity()},5000);</script>'
         mail_state,mail_message=mailbox_status()
         body=body.replace('<p>Health, storage and service status.</p>','<p>Health, storage and service status.</p><p class="status-'+mail_state+'"><b>'+('✓ Email inbox connected' if mail_state=='ok' else '✕ Email inbox check failed' if mail_state=='error' else '○ Email inbox not checked')+'</b> · '+escape(mail_message)+'</p>')
     elif section=='playback' and u['role']!='Admin':
@@ -4744,6 +4747,8 @@ for(const folder of document.querySelectorAll('.folder-drop')){
         body=body.replace('<img id="slide-a"',BIRTHDAY_VIEW+'<img id="slide-a"',1)
     if section=='people' and u['role']=='Admin' and not u['must_change']:
         body+=DETAIL_FORM
+    if section=='status':body=body.replace('<div id="activitylog">',ACTIVITY_FILTER_HTML+'<div id="activitylog">')
+    if section in ('display','status') and u['role']=='Admin':body=DISPLAY_HEALTH_PANEL+body
     if section in ('people','preview') and u['role']=='Admin' and not u['must_change']:body+=FACE_UI
     return HTMLResponse(page(title,body,u))
 
@@ -4756,6 +4761,9 @@ async def hdmi_report(request:Request):
     data=await request.json()
     global hdmi_state
     hdmi_state=dict(effect=data.get('effect'),path=data.get('path'),slide=data.get('slide'),position=data.get('position'),playlist=data.get('playlist'),year=data.get('year'),birthday=data.get('birthday'),seen=time.monotonic())
+    if 'display_health_report' in globals():
+        try:display_health_report(data)
+        except Exception:health.exception('Could not record player heartbeat')
     return {'ok':True}
 
 @app.get('/api/playback/now')
@@ -4773,6 +4781,7 @@ def playlist_id(items):
 def display_player():
     addresses=interface_ips()
     return HTMLResponse('''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PhotoView display</title><style>*{box-sizing:border-box;cursor:none!important}html,body{margin:0;width:100%;height:100%;background:#000;color:#fff;overflow:hidden;font:16px system-ui}.stage{width:100vw;height:100vh;display:grid;place-items:center;position:relative}.stage img,.stage video{width:100%;height:100%;object-fit:contain;position:absolute;inset:0}.stage img{opacity:0;transition:opacity .8s}.message{position:relative;padding:18px;background:#111c;border-radius:12px}</style></head><body><div id="clock-panel" hidden style="position:fixed;right:3vw;top:4vh;z-index:19;background:#080f19bf;color:white;padding:.18em .52em;border-radius:.3em;font:600 clamp(18px,2.6vw,68px)/1.3 system-ui;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right"><time id="clock-badge" hidden></time><div id="date-line" hidden style="font-weight:500"></div></div><div id="year-badge" hidden style="position:fixed;right:3vw;bottom:4vh;z-index:12;background:#080f19bf;color:white;padding:.18em .52em;border-radius:.3em;font:600 clamp(22px,3vw,72px)/1.3 system-ui"></div><aside id="startup-ip"  hidden style="position:fixed;z-index:20;top:4vh;left:3vw;background:#08111de6;border:1px solid #ffffff30;border-radius:16px;padding:1em 1.25em;color:#fff;font:500 clamp(16px,1.6vw,44px)/1.6 system-ui;box-shadow:0 8px 32px #0005"><b style="color:#81e6d5">PhotoView</b><div><span style="display:inline-block;width:5em">eth0</span>'''+escape(addresses['eth0'])+'''</div><div><span style="display:inline-block;width:5em">wlan0</span>'''+escape(addresses['wlan0'])+'''</div></aside>''' + PHOTO_EFFECTS + BIRTHDAY_VIEW + '''<main class="stage"><img id="first" alt=""><img id="second" alt=""><video id="movie" playsinline></video><div id="message" class="message">Waiting for PhotoView media…</div></main><script>(()=>{let items=[],cfg={},at=-1,layer=0,timer=null;const imgs=[document.querySelector('#first'),document.querySelector('#second')],movie=document.querySelector('#movie'),message=document.querySelector('#message');const song=new Audio();
+''' + DISPLAY_DIAGNOSTICS_JS + '''
 let music={},remaining=[],current='',signature='',blocked=false,retrySong;
 function syncSong(){
  if(blocked||!music.enabled||!items.length||!music.tracks.length){song.pause();return}
@@ -4811,7 +4820,7 @@ function setMusic(m){
 let playerBoot=null;let visible=null,serial=0,listId='',session=Date.now()+'-';
 function report(){
  const position=visible?.kind==='video'?movie.currentTime:null;
- fetch('/api/display/now',{method:'POST',headers:{'Content-Type':'application/json','X-PhotoView-Player':'1'},body:JSON.stringify({path:visible?.path,effect:visible?.effect,slide:session+serial,position,year:visible?.year,birthday:visible?.birthday,playlist:listId})}).catch(()=>{});
+ fetch('/api/display/now',{method:'POST',headers:{'Content-Type':'application/json','X-PhotoView-Player':'1'},body:JSON.stringify({path:visible?.path,effect:visible?.effect,slide:session+serial,position,year:visible?.year,birthday:visible?.birthday,playlist:listId,health:displayHealthSnapshot()})}).catch(()=>{});
 }
 let firstPhoto=true,ipTimer;
 try{firstPhoto=!sessionStorage.getItem('ip-shown')}catch{}
@@ -4862,6 +4871,7 @@ function showYear(item){
  badge.textContent=item?.year||'';badge.hidden=!badge.textContent;
 }
 function present(item){
+ diagEvent('media_started',item.kind==='video'?'Video started':item.kind==='greeting'?'Greeting shown':'Photo shown',item.path||'');
  showYear(item);
  const card=document.getElementById('startup-ip');
  card.hidden=true;clearTimeout(ipTimer);
@@ -4900,6 +4910,7 @@ setInterval(()=>{
  showReminder();setTimeout(showReminder,12010);
 },15000);
 function next(){
+ if(visible&&visible.kind!=='video')diagEvent('media_ended','Advancing from '+visible.kind,visible.path||'');
  if(timer){clearTimeout(timer);timer=null}
  if(birthday){
   step=(step+1)%birthday.order.length;
@@ -4914,11 +4925,11 @@ function next(){
   at=slot;
  }
  window.celebrate(null);
- if(!items.length){message.textContent='No approved media in selected Playback folders';message.style.display='block';return}if(!birthday)at=cfg.shuffle&&!cfg.order_seed&&items.length>1?Math.floor(Math.random()*items.length):(at+1)%items.length;let item=items[at],url='/api/display/media?path='+encodeURIComponent(item.path);message.style.display='none';if(timer){clearTimeout(timer);timer=null}movie.onplaying=null;movie.onerror=null;movie.onended=null;blocked=item.kind==='video'&&!cfg.video_muted;syncSong();if(item.kind==='video'){imgs.forEach(x=>x.style.opacity='0');movie.style.display='block';movie.muted=cfg.video_muted;movie.onplaying=()=>{movie.onplaying=null;present(item)};movie.src=url;movie.load();movie.play().catch(()=>message.textContent='Waiting for video playback…');movie.onended=next;movie.onerror=()=>{movie.onerror=null;message.textContent='Cannot play this video. Skipping…';message.style.display='block';timer=setTimeout(next,2500)};return}movie.pause();movie.removeAttribute('src');movie.load();movie.style.display='none';let incoming=imgs[layer],outgoing=imgs[1-layer];incoming.onload=()=>{if(items[at]!==item||(birthday&&birthday.order[step]<0))return;present({...item,effect:window.changePhoto(incoming,outgoing,cfg.transition)});layer=1-layer};incoming.src=url;if(cfg.interval)timer=setTimeout(next,Math.max(3,Number(cfg.interval)||15)*1000)}async function start(){try{let r=await fetch('/api/display/items'),x=await r.json();if(!r.ok)throw Error(x.detail||'Unable to load playback settings');playerBoot=x.boot;items=x.items;listId=x.playlist;cfg=x.settings;updateClock();birthday=x.birthday;updateReminder(x.reminder,x.reminderPhotos);next();setMusic(x.music)}catch(e){message.textContent=e.message;message.style.display='block';setTimeout(start,10000)}}start();setInterval(async()=>{
+ if(!items.length){message.textContent='No approved media in selected Playback folders';message.style.display='block';return}if(!birthday)at=cfg.shuffle&&!cfg.order_seed&&items.length>1?Math.floor(Math.random()*items.length):(at+1)%items.length;let item=items[at],url='/api/display/media?path='+encodeURIComponent(item.path);message.style.display='none';if(timer){clearTimeout(timer);timer=null}movie.onplaying=null;movie.onerror=null;movie.onended=null;blocked=item.kind==='video'&&!cfg.video_muted;syncSong();if(item.kind==='video'){imgs.forEach(x=>x.style.opacity='0');movie.style.display='block';movie.muted=cfg.video_muted;movie.onplaying=()=>{movie.onplaying=null;present(item)};movie.src=url;movie.load();movie.play().catch(e=>{diagEvent('video_play_rejected',e.name+': '+e.message,item.path);message.textContent='Waiting for video playback…';message.style.display='block'});movie.onended=next;movie.onerror=()=>{movie.onerror=null;message.textContent='Cannot play this video. Skipping…';message.style.display='block';timer=setTimeout(next,2500)};return}movie.pause();movie.removeAttribute('src');movie.load();movie.style.display='none';let incoming=imgs[layer],outgoing=imgs[1-layer];incoming.onload=()=>{if(items[at]!==item||(birthday&&birthday.order[step]<0))return;present({...item,effect:window.changePhoto(incoming,outgoing,cfg.transition)});layer=1-layer};incoming.src=url;if(cfg.interval)timer=setTimeout(next,Math.max(3,Number(cfg.interval)||15)*1000)}async function start(){try{let r=await fetch('/api/display/items'),x=await r.json();if(!r.ok)throw Error(x.detail||'Unable to load playback settings');diagEvent('playlist_recovered','Playback settings loaded');playerBoot=x.boot;items=x.items;listId=x.playlist;cfg=x.settings;updateClock();birthday=x.birthday;updateReminder(x.reminder,x.reminderPhotos);next();setMusic(x.music)}catch(e){diagEvent('playlist_error',e.message);message.textContent=e.message;message.style.display='block';setTimeout(start,10000)}}start();setInterval(async()=>{
  if(!cfg)return;
  try{
   const r=await fetch('/api/display/items',{cache:'no-store'});
-  if(!r.ok)return;
+  if(!r.ok){diagEvent('playlist_error','Settings poll HTTP '+r.status);return}
   const updated=await r.json(),previousSeed=cfg.order_seed;
   if(playerBoot&&updated.boot!==playerBoot){location.reload();return}
   updateReminder(updated.reminder,updated.reminderPhotos);cfg=updated.settings;updateClock();setMusic(updated.music);
@@ -4932,7 +4943,7 @@ function next(){
     items=updated.items;listId=updated.playlist;at=-1;step=-1;next();return
   }
   if(JSON.stringify(updated.items.map(x=>x.path))!==JSON.stringify(items.map(x=>x.path)))location.reload()
- }catch{}
+ }catch(e){diagEvent('playlist_error',e.message)}
 },5000)})()</script></body></html>''')
 
 @app.get('/database/view',response_class=HTMLResponse)
@@ -6666,6 +6677,9 @@ threading.Thread(target=auto_face_loop,daemon=True,name='photoview-auto-faces').
 
 import maintenance
 maintenance.register(app,require_admin,mounted_usb_roots,VERSION,audit_event=audit)
+
+import display_health
+display_health.register(globals())
 
 import group_sharing
 group_sharing.register(globals())

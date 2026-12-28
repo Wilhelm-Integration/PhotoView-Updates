@@ -1,7 +1,7 @@
 # PhotoView
 
 
-## Latest installer and update: 0.9.33.108
+## Latest installer and update: 0.9.33.109
 
 Download the clean installer or signed `.pvu` update from
 [Releases](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/latest).
@@ -9,7 +9,7 @@ Download the clean installer or signed `.pvu` update from
 their first update from a version older than 0.9.33.95.** Follow the [migration guide](release-tools/README.md).
 Fresh installers already include the new public key.
 
-**New in 0.9.33.108:** The update-check interval saves automatically as soon as you change its dropdown, with saving/saved/error feedback. Choose automatic update checks every 30 minutes, 1 hour, 6 hours, 1 day or 1 week in Maintenance → Updates. Existing schedules default to 1 day. Completed updates appear in System Status logs with previous/new versions; verification failures and rollbacks are recorded separately. Maintenance uses Updates, Full backup, Restore, Clean install and Signing keys tabs across the top. The Signing keys tab contains trusted public keys, add-key controls and its Read me guide. With automatic installation enabled, a GitHub download verifies and installs without typing UPDATE. USB/local updates and restores still require confirmation. A Show time/date background checkbox can remove the box behind the HDMI clock overlay. HDMI time, day and date each have a Show checkbox; the time-format dropdown contains only 12-hour and 24-hour choices. Network shows Wi-Fi hardware/radio status and an on/off control. Playback has separate Show day and Show date rows and independent display settings. The installed version sits immediately below the sign-in card. New standard and light installations connect to this GitHub repository and enable daily checks plus automatic installation of verified stable updates by default. Existing update preferences are preserved. Confirmed uploads get a green tick, with separate indicators for uploading, failed and unconfirmed files; indicators also appear in the upload log. The sign-in page shows the installed build (including `-light`). New installations use **admin / admin** and require a new password of at least 12 characters at first sign-in. Normal application APIs stay locked until that change. Existing passwords are preserved by updates. Show password remains available. Includes a Pi 3 / 1 GB lightweight profile, shown in the application as **0.9.33.108-light**. Standard mode shows **0.9.33.108**. Standard and Pi 3 modes use the same signed release and update files; choose the mode during installation. Pi 3 first-run and signature checks passed on hardware; HDMI playback and long-running stability are still awaiting testing.
+**New in 0.9.33.109:** Added playback, heartbeat, HDMI and browser diagnostics, a filtered log viewer, and hardware-aware second-HDMI mirroring. Display & Sensors has an automatically saved mirror switch. Both screens use one player and a common supported mode up to 1080p (720p in light mode); single-HDMI Pis show that mirroring is unavailable. Existing installations need `sudo apt-get update && sudo apt-get install -y wlr-randr` once for mirroring; new installers include it. The update-check interval saves automatically as soon as you change its dropdown, with saving/saved/error feedback. Choose automatic update checks every 30 minutes, 1 hour, 6 hours, 1 day or 1 week in Maintenance → Updates. Existing schedules default to 1 day. Completed updates appear in System Status logs with previous/new versions; verification failures and rollbacks are recorded separately. Maintenance uses Updates, Full backup, Restore, Clean install and Signing keys tabs across the top. The Signing keys tab contains trusted public keys, add-key controls and its Read me guide. With automatic installation enabled, a GitHub download verifies and installs without typing UPDATE. USB/local updates and restores still require confirmation. A Show time/date background checkbox can remove the box behind the HDMI clock overlay. HDMI time, day and date each have a Show checkbox; the time-format dropdown contains only 12-hour and 24-hour choices. Network shows Wi-Fi hardware/radio status and an on/off control. Playback has separate Show day and Show date rows and independent display settings. The installed version sits immediately below the sign-in card. New standard and light installations connect to this GitHub repository and enable daily checks plus automatic installation of verified stable updates by default. Existing update preferences are preserved. Confirmed uploads get a green tick, with separate indicators for uploading, failed and unconfirmed files; indicators also appear in the upload log. The sign-in page shows the installed build (including `-light`). New installations use **admin / admin** and require a new password of at least 12 characters at first sign-in. Normal application APIs stay locked until that change. Existing passwords are preserved by updates. Show password remains available. Includes a Pi 3 / 1 GB lightweight profile, shown in the application as **0.9.33.109-light**. Standard mode shows **0.9.33.109**. Standard and Pi 3 modes use the same signed release and update files; choose the mode during installation. Pi 3 first-run and signature checks passed on hardware; HDMI playback and long-running stability are still awaiting testing.
 
 **Maintenance → Release signing keys** includes a **Read me** guide for
 adding public keys and updating existing Pis. This version also includes separate Email and WhatsApp Integration tabs with
@@ -44,13 +44,13 @@ Connect HDMI and boot. Sign in at the Pi with a keyboard or open a terminal on y
 
 **Fresh installations only:** choose one command below and paste it into **PuTTY or the Pi terminal**, signed in as your first Linux user (`pi` or `raspberry`), without `sudo`. Each command downloads the [installer](install.py) and installs the latest stable release for the selected profile. Existing installations should use **Maintenance → Updates**. Only proceed if you trust this repository. The setup uses administrator privileges to install packages and configure services.
 
-### Standard 0.9.33.108 — Pi 5 with 4 GB or more
+### Standard 0.9.33.109 — Pi 5 with 4 GB or more
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/install.py -o install.py && python3 install.py --mode standard
 ```
 
-### Lightweight 0.9.33.108-light — Pi 3 with 1 GB RAM
+### Lightweight 0.9.33.109-light — Pi 3 with 1 GB RAM
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/install.py -o install.py && python3 install.py --mode pi3
@@ -65,7 +65,7 @@ approval remain available. Smooth video playback is not guaranteed.
 Alternatively, `python3 install.py` selects the mode automatically. A 1 GB Pi
 selects `pi3`; Pi 5 with 4 GB or more selects `standard`; supported 2 GB models
 select `lite`. These are profiles of one application, with one clean ZIP and
-one signed update, rather than separate applications. Release tags and asset filenames keep the numeric version `0.9.33.108` for updater compatibility; `-light` identifies the running Pi 3 build. Use the bootstrap above
+one signed update, rather than separate applications. Release tags and asset filenames keep the numeric version `0.9.33.109` for updater compatibility; `-light` identifies the running Pi 3 build. Use the bootstrap above
 to select Pi 3 mode; directly running an extracted ZIP's `kit/install.sh` uses
 its standard configuration and does not select the Pi 3 safeguards.
 
@@ -160,8 +160,20 @@ Never upload a personal backup, token or signing key to GitHub.
 
 | Release | Changes |
 | --- | --- |
-| [v0.9.33.108](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.108) | Pi 3 / 1 GB profile, first-user account support and instructions for both standard and Pi 3 installations. |
+| [v0.9.33.109](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.109) | Pi 3 / 1 GB profile, first-user account support and instructions for both standard and Pi 3 installations. |
 | [v0.9.33.72](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.72) | GitHub download progress, verification messages and nearby install controls. Full clean installer available. |
 | [v0.9.33.71](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.71) | First public signed update. Newly generated certificates use the Pi’s current network addresses. |
 
 The installer on this page adds automatic hardware detection, release selection and optional Lite defaults independently of the installed app version.
+
+### Display diagnostics and two screens
+
+Open **Display & Sensors** to see HDMI connection state and enable **Mirror the same image and video on a second HDMI screen**. Connect and power both screens first. The change saves automatically and applies within about 15 seconds. Only native HDMI outputs detected by the Pi are supported; a single-output Pi 3 cannot mirror a second HDMI screen. The Pi 5 on .35 was tested with both screens showing the same output at 1920×1080.
+
+On existing dual-output installations, install the helper once if the page requests it:
+
+```bash
+sudo apt-get update && sudo apt-get install -y wlr-randr
+```
+
+**System Status** and **Display & Sensors** link to **View and filter playback / HDMI / browser logs**. Playback starts/ends, image/video errors, browser script errors, missing/restored heartbeats, stalled video position, HDMI state and display-service restarts are recorded. Routine heartbeats are summarized once per minute in a rotating log capped at about 4 MB; notable failures also appear in System logs. Both log viewers offer category, text search and Problems only filters. Playback log times are UTC and include boot/elapsed-time markers. A lost heartbeat means the player stopped reporting, not proof of a browser crash; HDMI connected state cannot prove a television is visibly displaying its picture.
