@@ -1,5 +1,17 @@
 # Changes
 
+## 0.9.33.96
+
+- Added a Read me button under Maintenance → Release signing keys, with public
+  key setup, fingerprint checks, existing-Pi updates, the one-time migration
+  for older versions, troubleshooting and links to the guide and downloads.
+- Supplied matching signed update and clean-installer assets using the same
+  2026-12 signing key as 0.9.33.95. Pis already running 0.9.33.95 do not need
+  another key migration.
+- The guide's opening, closing and focus return were verified on the running
+  development Pi. The release package retains signature verification and the
+  existing two-file update format.
+
 ## 0.9.33.95
 
 - Published a signed clean installer and a signed update, with sharing support

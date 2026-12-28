@@ -1,6 +1,9 @@
-# PhotoView 0.9.33.95: installer, updates and signing-key rotation
+# PhotoView 0.9.33.96: installer, updates and signing-key instructions
 
-The new public verification key has fingerprint:
+Version 0.9.33.96 adds a Read me guide under Maintenance → Release signing keys.
+Pis already on 0.9.33.95 can update normally; they already trust this key.
+
+The public verification key has fingerprint:
 
 ```text
 SHA256:XGKss6k6fVvDkYj9OwJvy4ZV5cMGMnqMzB3WoEjxFfU
@@ -12,7 +15,7 @@ Pi and must never be entered in the website. The public key is downloadable as
 
 ## Fresh Pi
 
-Use the clean installer `PhotoView-clean-0.9.33.95.zip`, or the repository's
+Use the clean installer `PhotoView-clean-0.9.33.96.zip`, or the repository's
 normal `install.py` installer, which selects the newest stable clean installer.
 Use Raspberry Pi OS Lite Trixie 64-bit, Python 3.13, and the first account named
 `raspberry` (UID 1000). The ZIP is an application installer, not a bootable SD
@@ -53,7 +56,7 @@ issue rather than modifying verification by hand. Running the migration again
 after success is harmless.
 
 5. Open **Maintenance → Updates**, download/verify the release from GitHub or
-   choose `PhotoView-0.9.33.95.pvu`, then confirm `UPDATE` and apply it. Check the
+   choose `PhotoView-0.9.33.96.pvu`, then confirm `UPDATE` and apply it. Check the
    version after restart. Normal automatic installation can resume after the
    public-key migration; a previously failed automatic attempt can be retried
    manually through Maintenance.

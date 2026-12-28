@@ -1,15 +1,15 @@
 # PhotoView
 
-## Latest installer and update: 0.9.33.95
+## Latest installer and update: 0.9.33.96
 
 Download the clean installer or signed `.pvu` update from
 [Releases](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/latest).
 **Existing installations need a one-time public signing-key migration before
-their first 0.9.33.95 update.** Follow the [migration guide](release-tools/README.md).
+their first update from a version older than 0.9.33.95.** Follow the [migration guide](release-tools/README.md).
 Fresh installers already include the new public key.
 
-This version adds **Maintenance → Release signing keys** for future public-key
-changes. It also includes separate Email and WhatsApp Integration tabs with
+**Maintenance → Release signing keys** now includes a **Read me** guide for
+adding public keys and updating existing Pis. This version also includes separate Email and WhatsApp Integration tabs with
 setup guides, approval-only group upload links, photo sharing and Explorer-style
 folders on Images and USB Import. See the [change notes](CHANGELOG.md) and
 [application source](src/README.md).

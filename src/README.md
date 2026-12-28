@@ -1,4 +1,4 @@
-# PhotoView 0.9.33.95 application source
+# PhotoView 0.9.33.96 application source
 
 This is the application source currently deployed and health-checked on the
 development Pi. Use the signed installer or update under Releases for other
@@ -6,7 +6,7 @@ devices, following the installation steps in the repository root.
 
 Files:
 
-- `photoview.py`: application and web pages, version 0.9.33.95.
+- `photoview.py`: application and web pages, version 0.9.33.96.
 - `group_sharing.py`: Integration tabs, guest upload links, photo sharing and
   the Email/WhatsApp Read me guides. This module must accompany the application.
 - `maintenance.py`: maintenance and automatic update support.
