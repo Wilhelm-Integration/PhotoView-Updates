@@ -255,7 +255,29 @@ def gh_check(version,state):
     rec.write(GH_FILE,result)
     return result
 
+def gh_apply_verified(version):
+    """Apply only a verified GitHub job matching the currently enabled repository."""
+    if not os.environ.get('PHOTOVIEW_MANAGED'):return False
+    with GH_LOCK:
+        s=gh_state()
+        if not (s.get('repo') and s.get('auto') and s.get('install') and s.get('latest')):return False
+        release=s['repo']+'@'+s['latest']
+        with LOCK:
+            job=STATE.get('job')
+            if (STATE.get('busy') or not STATE.get('github') or STATE.get('release')!=release
+                or not isinstance(job,dict) or job.get('restore') is not False or job.get('code') is not True
+                or job.get('version')!=s['latest'] or number(job['version'])<=number(version)
+                or rec.JOB.exists() or rec.ACTIVE.exists()):return False
+            s['attempted']=release
+            rec.write(GH_FILE,s)
+            rec.write(rec.JOB,job)
+            STATE.clear()
+            STATE.update(busy=True,github=True,message='Automatic update verified. Restarting PhotoView…')
+            threading.Timer(1.5,os._exit,args=(75,)).start()
+            return True
+
 def gh_auto_install(version,run):
+    if gh_apply_verified(version):return
     if not os.environ.get('PHOTOVIEW_MANAGED'):return
     with GH_LOCK:
         s=gh_state()
@@ -357,6 +379,7 @@ def register(app,admin,roots,version):
             if previous.get('attempted') and previous.get('repo')==repo:state['attempted']=previous['attempted']
             if repo:gh_check(version,state)
             else:rec.write(GH_FILE,dict(**state,message='No repository configured.'))
+            if state.get('install'):threading.Thread(target=gh_apply_verified,args=(version,),daemon=True).start()
             return github(user)
 
 
@@ -437,12 +460,13 @@ def register(app,admin,roots,version):
                         unpack_release(package,rec.NEW)
                         job=dict(restore=False,code=True,version=target,summary='Verified release v'+target)
                     else:job=stage_backup(package,data.get('password'),folder,version)
-                    out=dict(message=job['summary'],job=job,token=token_hex(20),owner=user)
+                    out=dict(message=job['summary'],job=job,token=token_hex(20),owner=user,release=data.get('github') if action=='update' else None)
         except Exception as exc:
             if action in ('restore','update'):shutil.rmtree(rec.NEW,ignore_errors=True)
             out={'message':('Could not complete · '+(str(exc)[:200] if isinstance(exc,(ValueError,OSError,zipfile.BadZipFile)) else 'Check the package, password and free space.'))}
         finally:
             with LOCK:STATE.clear();STATE.update(out,github=bool(data.get('github')))
+        if action=='update' and data.get('github'):gh_apply_verified(version)
 
     threading.Thread(target=gh_loop,args=(version,run),daemon=True,name='github-check').start()
 
@@ -478,7 +502,11 @@ def panel(version):
     return r"""<h2>Maintenance</h2>
 <style>
 #maint{max-width:1000px}#maint [hidden]{display:none!important}
-#maint nav{display:flex;flex-wrap:wrap;gap:6px;margin:16px 0;width:auto;position:static;background:none;padding:0}
+#maint nav{display:flex;flex-wrap:wrap;gap:6px;margin:16px 0 0;width:auto;position:static;background:none;padding:0;border:0;border-bottom:1px solid var(--line)}
+#maint [role=tab]{border:1px solid var(--line);border-radius:10px 10px 0 0;padding:12px 20px;margin:0 0 -1px}
+#maint [role=tab][aria-selected=false]{background:var(--field);color:var(--text)}
+#maint [role=tab][aria-selected=true]{background:var(--accent);color:var(--ink);font-weight:700}
+#maint [role=tabpanel]{margin-top:0;border-top-left-radius:0}
 #maint button[aria-pressed=false],#maint .quiet{background:transparent;border:1px solid var(--line);color:var(--text)}
 #maint article,#maint aside{display:block;position:static;width:auto;background:var(--field);padding:18px;border-radius:14px;border:1px solid var(--line);margin:14px 0;overflow-wrap:anywhere}
 #maint h3{margin:0 0 8px}#maint input,#maint select{max-width:100%;box-sizing:border-box}
@@ -486,8 +514,8 @@ def panel(version):
 #maint .file a{flex:1;overflow-wrap:anywhere}#maint p{line-height:1.5}
 </style>
 <div id="maint"><small>Installed vVERSION_NUMBER · FREE_SPACE GB free on the Pi</small> <a href="/api/maintenance/health" target="_blank" rel="noopener">View health log</a>
-<nav aria-label="Maintenance tasks"><button data-page="update">Updates</button><button data-page="backup">Full backup</button><button data-page="restore">Restore</button><button data-page="clean">Clean install</button></nav>
-<article><div id="m-update"><h3>GitHub updates</h3>
+<nav role="tablist" aria-label="Maintenance tasks"><button type="button" role="tab" id="m-tab-update" data-page="update" aria-controls="m-task-panel" aria-selected="true" tabindex="0">Updates</button><button type="button" role="tab" id="m-tab-backup" data-page="backup" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Full backup</button><button type="button" role="tab" id="m-tab-restore" data-page="restore" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Restore</button><button type="button" role="tab" id="m-tab-clean" data-page="clean" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Clean install</button></nav>
+<article id="m-task-panel" role="tabpanel" aria-labelledby="m-tab-update"><div id="m-update"><h3>GitHub updates</h3>
 <label>Public GitHub repository <input id="m-repo" placeholder="owner/repository" style="width:min(100%,26rem)"></label>
 <p><label><input type="checkbox" id="m-auto" checked> Check daily for stable releases</label></p>
 <p><label><input type="checkbox" id="m-install"> Automatically install verified updates</label></p>
@@ -512,7 +540,7 @@ def panel(version):
 <h3>Downloads on this Pi</h3><small>Save a copy off the Pi. Removing a download here does not affect your library.</small><div id="m-files"></div></div>
 <script>(()=>{
 const el=id=>document.getElementById('m-'+id),buttons=[...document.querySelectorAll('#maint [data-page]')];
-let mode='',token='',timer,working=false,staged=false;
+let mode='',token='',timer,working=false,staged=false,restarting=false;
 const names={update:'Verify update',backup:'Create encrypted backup',restore:'Check backup',clean:'Create clean installer'};
 function revealPassword(visible){
  el('reveal').checked=visible;
@@ -524,7 +552,8 @@ function show(page){
  revealPassword(false);
  el('hint').textContent=page==='backup'?'Save this password. You will need it to restore this backup.':'Enter the password chosen when this backup was created.';
  mode=page;
- for(const b of buttons){b.setAttribute('aria-pressed',String(b.dataset.page===page));el(b.dataset.page).hidden=b.dataset.page!==page}
+ for(const b of buttons){const selected=b.dataset.page===page;b.setAttribute('aria-selected',String(selected));b.tabIndex=selected?0:-1;el(b.dataset.page).hidden=!selected}
+ el('task-panel').setAttribute('aria-labelledby','m-tab-'+page);
  el('secret').hidden=!['backup','restore'].includes(page);el('repeat').hidden=page!=='backup';
  el('source').hidden=!['update','restore'].includes(page);el('file').accept=page==='update'?'.pvu':'.pvb';
  el('file').value=el('pass').value=el('pass2').value=el('error').textContent='';
@@ -545,6 +574,7 @@ function renderGit(s){
  el('ghstate').textContent=[s.message,s.latest?'v'+s.latest:'',s.checked?'Last checked '+new Date(s.checked*1000).toLocaleString():''].filter(Boolean).join(' · ');
  release=s.available?s.repo+'@'+s.latest:'';
  el('get').hidden=!release;
+ if(!working&&!staged)el('get').textContent=s.install?'Download and install':'Download and verify';
 }
 api('github').then(renderGit).catch(fail);
 for(const key of ['repo','auto','install'])el(key).oninput=()=>{el('get').hidden=true;el('ghstate').textContent='Save to apply changes.'};
@@ -560,7 +590,7 @@ function feedback(github,busy,ready,pct){
  (github && mode==='update'?el('get'):el('home')).after(el('feedback'));
  bar.hidden=!busy&&!ready;
  if(ready)bar.value=100;else if(Number.isFinite(pct))bar.value=pct;else bar.removeAttribute('value');
- el('get').textContent=github&&ready?'Verified · Ready to install':github&&busy?'Update in progress…':'Download and verify';
+ el('get').textContent=github&&ready?'Verified · Ready to install':github&&busy?'Update in progress…':(el('install').checked?'Download and install':'Download and verify');
 }
 el('get').onclick=async()=>{
  feedback(true,true,false);
@@ -570,7 +600,7 @@ el('get').onclick=async()=>{
 
 function fail(e){el('progress').hidden=true;el('get').textContent='Download and verify';el('error').textContent=e.message;working=false;lock()}
 function lock(){for(const b of [...buttons,el('get'),el('scan'),el('run')])b.disabled=working||staged}
-buttons.forEach(b=>b.onclick=()=>show(b.dataset.page));
+buttons.forEach((b,i)=>{b.onclick=()=>show(b.dataset.page);b.onkeydown=e=>{if(working||staged)return;const n={ArrowRight:(i+1)%buttons.length,ArrowLeft:(i+buttons.length-1)%buttons.length,Home:0,End:buttons.length-1}[e.key];if(n!==undefined){e.preventDefault();buttons[n].click();buttons[n].focus()}}});
 el('usb').onchange=()=>el('file').disabled=!!el('usb').value;
 el('scan').onclick=async()=>{
  try{
@@ -580,9 +610,12 @@ el('scan').onclick=async()=>{
  if(items.length)el('usb').selectedIndex=1;el('usb').onchange()
  }catch(e){fail(e)}
 };
+function pollStatus(){status().catch(e=>{if(restarting)timer=setTimeout(pollStatus,1500);else fail(e)})}
 async function status(){
  clearTimeout(timer);
  const s=await api('status');working=!!s.busy;token=s.token;staged=!!token;lock();
+ if(s.busy&&s.message?.includes('Restarting PhotoView'))restarting=true;
+ if(restarting&&!working){location.reload();return}
  el('note').textContent=[s.at,s.message].filter(Boolean).join(' · ');el('review').hidden=!staged;
  feedback(s.github,working,staged,s.percent);
  if(staged){
@@ -599,7 +632,7 @@ async function status(){
  del.onclick=async()=>{if(confirm('Remove '+f.name+' from this Pi?'))try{await api('action',{action:'delete',name:f.name});await status()}catch(e){fail(e)}};
  row.append(a,del);el('files').append(row);
  }
- if(working)timer=setTimeout(()=>status().catch(fail),s.github?350:2000)
+ if(working||(staged&&s.github&&el('install').checked))timer=setTimeout(pollStatus,s.github?350:2000)
 }
 el('run').onclick=async()=>{
  if(working||staged)return;

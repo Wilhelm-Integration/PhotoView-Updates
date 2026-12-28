@@ -1,5 +1,10 @@
 # Changes
 
+## 0.9.33.105
+
+- Verified GitHub downloads now honour saved automatic-install settings, including downloads initiated from Maintenance. Only matching newer verified GitHub jobs are automatically applied; local/USB updates and restores keep confirmation.
+- Added accessible Maintenance tabs with keyboard navigation, selected-tab styling and a labelled task panel. Progress stays with the selected operation; the page refreshes after an automatic restart.
+
 ## 0.9.33.104
 
 - Added Show time/date background: switch the HDMI clock panel between its existing box and transparent text with a light shadow.
