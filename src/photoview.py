@@ -4644,7 +4644,7 @@ for(const folder of document.querySelectorAll('.folder-drop')){
 #play-options .time-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(255px,34%);align-items:center;gap:20px}
 #play-options .time-grid .play-row{grid-template-columns:1fr 1fr;align-items:end}
 #play-options .date-options{display:grid;gap:10px}
-#play-options .date-options label{padding:10px 12px;min-height:44px;border:1px solid var(--line);border-radius:9px;background:var(--field);white-space:nowrap}
+#play-options .date-options label{padding:10px 12px;min-height:44px;border:1px solid var(--line);border-radius:9px;background:var(--field);white-space:normal}
 #play-options .date-options input{margin:0;width:18px;height:18px;flex:none}
 #play-options fieldset{margin:0;padding:0;border:none;min-width:0}
 #play-options legend{padding:0;margin-bottom:7px}
