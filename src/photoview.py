@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.98"
+VERSION = "0.9.33.99"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -3859,15 +3859,21 @@ def section(section:str,u=Depends(current_user)):
     if u['must_change']:
         title='Change password'
         username=escape(u['username'],quote=True)
-        body=f'''<h2>Set a new password for {username}</h2>
-<p>Use at least 12 characters. After saving, sign in again with your new password.</p>
+        body=f'''<h2>Set a password for {username}</h2>
+<p>Use at least 12 characters. You can reuse your temporary password. After saving, sign in again with the password you saved.</p>
 <form id="change-password" method="post">
 <input type="text" name="username" autocomplete="username" value="{username}" readonly hidden>
 <label>New password<br><input id="pw" type="password" autocomplete="new-password" required minlength="12" style="width:320px"></label>
+<label style="display:flex;align-items:center;gap:9px;cursor:pointer;margin:12px 0"><input type="checkbox" id="show-change-password" aria-controls="pw" autocomplete="off" style="width:18px;height:18px;margin:0;padding:0;cursor:pointer">Show password</label>
 <button type="submit">Save password</button><p role="alert" class="status-error"></p></form>''' + '''<script>
+const changePasswordField=document.getElementById('pw'),showChangePassword=document.getElementById('show-change-password');
+function hideChangedPassword(){showChangePassword.checked=false;changePasswordField.type='password'}
+showChangePassword.onchange=()=>{changePasswordField.type=showChangePassword.checked?'text':'password'};
+window.addEventListener('pageshow',hideChangedPassword);
 document.getElementById('change-password').onsubmit=async function(e){
  e.preventDefault();
  const btn=this.querySelector('button'),error=this.querySelector('[role=alert]');
+ hideChangedPassword();
  btn.disabled=true;error.textContent='';
  try{
   const r=await fetch('/api/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({new_password:this.querySelector('#pw').value})});

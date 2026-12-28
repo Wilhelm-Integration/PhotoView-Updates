@@ -1,11 +1,11 @@
-# PhotoView 0.9.33.98 application source
+# PhotoView 0.9.33.99 application source
 
 This source adds the Pi 3 low-memory profile. Clean setup and signature checks passed on the Pi 3; HDMI playback and sustained stability are pending. The main development Pi remains on 0.9.33.96. Use the signed installer or update under Releases for other
 devices, following the installation steps in the repository root.
 
 Files:
 
-- `photoview.py`: application and web pages, version 0.9.33.98.
+- `photoview.py`: application and web pages, version 0.9.33.99.
 - `group_sharing.py`: Integration tabs, guest upload links, photo sharing and
   the Email/WhatsApp Read me guides. This module must accompany the application.
 - `maintenance.py`: maintenance and automatic update support.

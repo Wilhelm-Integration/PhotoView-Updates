@@ -1,5 +1,13 @@
 # Changes
 
+## 0.9.33.99
+
+- Added Show password to the required first-login password-change screen; it starts hidden and hides again on save or when returning to the page.
+
+- Fresh standard and lightweight installations now use the shared temporary `admin` password `#Integration#`, with a required password confirmation at first sign-in. Reusing the temporary password is allowed. Each installation still hashes it with its own random salt.
+- First-run setup refuses an existing database. Normal application updates preserve existing accounts and passwords. README documents the new setup login.
+
+
 ## 0.9.33.98
 
 - Added persistent Pi 3 / 1 GB profile, displayed as `0.9.33.98-light`: bounded 720p photo display copies, serialized thumbnails, a smaller thumbnail cache and Chromium low-memory settings. Originals are preserved.
