@@ -231,13 +231,26 @@ def gh_read(url,limit):
         check(len(raw)<=limit,'GitHub response too large.')
         return raw
 
+GH_INTERVALS=(1800,3600,21600,86400,604800)
+
+
+def gh_interval(state):
+    value=state.get('interval',86400)
+    return value if type(value) is int and value in GH_INTERVALS else 86400
+
+
+def gh_due(state,now):
+    age=now-state.get('checked',0)
+    return bool(state.get('repo') and state.get('auto') and (age<0 or age>=gh_interval(state)))
+
+
 def gh_state():
     if GH_FILE.exists():return json.loads(GH_FILE.read_text())
     return dict(repo='',auto=True,install=False,message='Save a public repository to start checking for releases.')
 
 def gh_check(version,state):
     repo=state['repo']
-    result=dict(repo=repo,auto=state['auto'],install=state.get('install',False),checked=int(time.time()))
+    result=dict(repo=repo,auto=state['auto'],install=state.get('install',False),interval=gh_interval(state),checked=int(time.time()))
     if state.get('attempted'):result['attempted']=state['attempted']
     try:
         meta=json.loads(gh_read(f'https://api.github.com/repos/{repo}/releases/latest',2*1024**2))
@@ -304,8 +317,7 @@ def gh_loop(version,run):
         try:
             with GH_LOCK:
                 s=gh_state()
-                age=time.time()-s.get('checked',0)
-                if s['repo'] and s['auto'] and (age<0 or age>=(86400 if s.get('latest') else 3600)):
+                if gh_due(s,time.time()):
                     gh_check(version,s)
             gh_auto_install(version,run)
         except Exception:pass
@@ -321,7 +333,7 @@ def gh_download(package,requested):
     return s['latest']
 
 
-def register(app,admin,roots,version):
+def register(app,admin,roots,version,audit_event=None):
     WORK.mkdir(exist_ok=True,mode=0o700)
     EXPORT.mkdir(exist_ok=True,mode=0o700)
     incoming=WORK/'incoming'
@@ -372,10 +384,12 @@ def register(app,admin,roots,version):
         if repo and (not re.fullmatch(r'[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}',repo) or repo.split('/')[1] in ('.','..')):
             raise HTTPException(400,'Enter owner/repository or a public GitHub repository URL.')
         with GH_LOCK:
-            state=dict(repo=repo,auto=bool(data.get('auto')),install=bool(data.get('install')))
-            if state['install'] and not state['auto']:raise HTTPException(400,'Enable daily checks for automatic installation.')
-            if state['install'] and not os.environ.get('PHOTOVIEW_MANAGED'):raise HTTPException(409,'Service recovery hooks are required for automatic installation.')
             previous=gh_state()
+            interval=data.get('interval',gh_interval(previous))
+            if type(interval) is not int or interval not in GH_INTERVALS:raise HTTPException(400,'Choose a supported update-check interval.')
+            state=dict(repo=repo,auto=bool(data.get('auto')),install=bool(data.get('install')),interval=interval)
+            if state['install'] and not state['auto']:raise HTTPException(400,'Enable automatic checks for automatic installation.')
+            if state['install'] and not os.environ.get('PHOTOVIEW_MANAGED'):raise HTTPException(409,'Service recovery hooks are required for automatic installation.')
             if previous.get('attempted') and previous.get('repo')==repo:state['attempted']=previous['attempted']
             if repo:gh_check(version,state)
             else:rec.write(GH_FILE,dict(**state,message='No repository configured.'))
@@ -465,6 +479,9 @@ def register(app,admin,roots,version):
             if action in ('restore','update'):shutil.rmtree(rec.NEW,ignore_errors=True)
             out={'message':('Could not complete · '+(str(exc)[:200] if isinstance(exc,(ValueError,OSError,zipfile.BadZipFile)) else 'Check the package, password and free space.'))}
         finally:
+            if action=='update' and audit_event:
+                try:audit_event(user,'update_verified' if out.get('job') else 'update_failed',str(out.get('message',''))[:300])
+                except Exception:pass # Logging must not prevent recovery or package cleanup.
             with LOCK:STATE.clear();STATE.update(out,github=bool(data.get('github')))
         if action=='update' and data.get('github'):gh_apply_verified(version)
 
@@ -517,7 +534,9 @@ def panel(version):
 <nav role="tablist" aria-label="Maintenance tasks"><button type="button" role="tab" id="m-tab-update" data-page="update" aria-controls="m-task-panel" aria-selected="true" tabindex="0">Updates</button><button type="button" role="tab" id="m-tab-backup" data-page="backup" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Full backup</button><button type="button" role="tab" id="m-tab-restore" data-page="restore" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Restore</button><button type="button" role="tab" id="m-tab-clean" data-page="clean" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Clean install</button><button type="button" role="tab" id="m-tab-keys" data-page="keys" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Signing keys</button></nav>
 <article id="m-task-panel" role="tabpanel" aria-labelledby="m-tab-update"><div id="m-update"><h3>GitHub updates</h3>
 <label>Public GitHub repository <input id="m-repo" placeholder="owner/repository" style="width:min(100%,26rem)"></label>
-<p><label><input type="checkbox" id="m-auto" checked> Check daily for stable releases</label></p>
+<p><label><input type="checkbox" id="m-auto" checked> Check automatically for stable releases</label></p>
+<label>Check for updates every <select id="m-interval"><option value="1800">30 minutes</option><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400" selected>1 day</option><option value="604800">1 week</option></select></label>
+<p><small>Save and check now applies this schedule and checks immediately. Scheduled checks run while PhotoView is running.</small></p>
 <p><label><input type="checkbox" id="m-install"> Automatically install verified updates</label></p>
 <button id="m-check" class="quiet">Save and check now</button>
 <p id="m-ghstate" role="status"></p>
@@ -572,20 +591,20 @@ async function api(path,data){
 }
 let release='';
 function renderGit(s){
- el('repo').value=s.repo;el('auto').checked=s.auto;el('install').checked=!!s.install;
- el('ghstate').textContent=[s.message,s.latest?'v'+s.latest:'',s.checked?'Last checked '+new Date(s.checked*1000).toLocaleString():''].filter(Boolean).join(' · ');
+ el('repo').value=s.repo;el('auto').checked=s.auto;el('install').checked=!!s.install;el('interval').value=String(s.interval||86400);el('interval').disabled=!s.auto;
+ el('ghstate').textContent=[s.message,s.latest?'v'+s.latest:'',s.checked?'Last checked '+new Date(s.checked*1000).toLocaleString():'',s.auto&&s.checked?'Next automatic check around '+new Date((s.checked+(s.interval||86400))*1000).toLocaleString():''].filter(Boolean).join(' · ');
  release=s.available?s.repo+'@'+s.latest:'';
  el('get').hidden=!release;
  if(!working&&!staged)el('get').textContent=s.install?'Download and install':'Download and verify';
 }
 api('github').then(renderGit).catch(fail);
-for(const key of ['repo','auto','install'])el(key).oninput=()=>{el('get').hidden=true;el('ghstate').textContent='Save to apply changes.'};
+for(const key of ['repo','auto','install','interval'])el(key).oninput=()=>{el('interval').disabled=!el('auto').checked;el('get').hidden=true;el('ghstate').textContent='Save to apply changes.'};
 el('check').onclick=async()=>{
- el('check').disabled=el('repo').disabled=el('auto').disabled=el('install').disabled=true;
+ el('check').disabled=el('repo').disabled=el('auto').disabled=el('install').disabled=el('interval').disabled=true;
  el('get').hidden=true;el('ghstate').textContent='Checking…';el('error').textContent='';
- try{renderGit(await api('github',{repo:el('repo').value,auto:el('auto').checked,install:el('install').checked}))}
+ try{renderGit(await api('github',{repo:el('repo').value,auto:el('auto').checked,install:el('install').checked,interval:Number(el('interval').value)}))}
  catch(e){el('ghstate').textContent=e.message}
- finally{el('check').disabled=el('repo').disabled=el('auto').disabled=el('install').disabled=false}
+ finally{el('check').disabled=el('repo').disabled=el('auto').disabled=el('install').disabled=false;el('interval').disabled=!el('auto').checked}
 };
 function feedback(github,busy,ready,pct){
  const bar=el('progress');

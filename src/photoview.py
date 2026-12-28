@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.106"
+VERSION = "0.9.33.107"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -405,6 +405,33 @@ threading.Thread(target=usb_auto_loop,daemon=True,name='photoview-usb-watch').st
 
 def audit(actor,action,detail=''):
     with connect() as db: db.execute('INSERT INTO audit(at,actor,action,detail) VALUES(?,?,?,?)',(datetime.now(timezone.utc).isoformat(),actor,action,detail if action=='usb_duplicate' else detail[:300]))
+
+def log_maintenance_result():
+    """Record a recovery-confirmed result once, including across normal restarts."""
+    work=ROOT/'.maintenance'
+    if (work/'active.json').exists() or not (work/'result.json').exists():return False
+    raw=(work/'result.json').read_bytes()
+    result=json.loads(raw)
+    message=str(result.get('message',''))
+    match=re.fullmatch(r'(Update|Restore) completed[.] Version ([0-9.]+)',message)
+    if match:
+        if match[2]!=VERSION:return False
+        previous=work/'previous'/'photoview.py'
+        old=re.search(r'^VERSION = "([0-9.]+)"',previous.read_text(encoding='utf-8'),re.M) if previous.exists() else None
+        detail=('PhotoView '+old[1]+' → '+BUILD_VERSION if old else 'PhotoView '+BUILD_VERSION)+' · '+message
+        action='version_updated' if match[1]=='Update' else 'restore_completed'
+    elif message=='Startup failed. Previous installation restored.':
+        action='update_rolled_back';detail=message+' Running PhotoView '+BUILD_VERSION
+    else:return False
+    ident=sha256(raw).hexdigest()
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row=db.execute("SELECT value FROM settings WHERE key='maintenance_result_logged'").fetchone()
+        if row and row['value']==ident:return False
+        db.execute('INSERT INTO audit(at,actor,action,detail) VALUES(?,?,?,?)',(datetime.now(timezone.utc).isoformat(),'system',action,detail[:300]))
+        db.execute("INSERT INTO settings(key,value) VALUES('maintenance_result_logged',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(ident,))
+    return True
+
 
 def configured_log_level():
     try:
@@ -2507,6 +2534,8 @@ def health_loop():
     health.info('PhotoView %s started',VERSION)
     last=0
     while True:
+        try:log_maintenance_result()
+        except (OSError,ValueError,sqlite3.Error):health.warning('Could not record maintenance result; will retry.')
         try:
             free=memory_free()
             if time.monotonic()-last>=300 or free<768 or face_lock.locked():
@@ -6636,7 +6665,7 @@ if Path('/proc/meminfo').exists():threading.Thread(target=health_loop,daemon=Tru
 threading.Thread(target=auto_face_loop,daemon=True,name='photoview-auto-faces').start()
 
 import maintenance
-maintenance.register(app,require_admin,mounted_usb_roots,VERSION)
+maintenance.register(app,require_admin,mounted_usb_roots,VERSION,audit_event=audit)
 
 import group_sharing
 group_sharing.register(globals())

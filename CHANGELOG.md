@@ -1,5 +1,10 @@
 # Changes
 
+## 0.9.33.107
+
+- Added saved GitHub check intervals: 30 minutes, 1 hour, 6 hours, 1 day and 1 week, plus the next scheduled check time. Existing installations keep the daily default.
+- Completed updates enter System Status logs with previous/new builds after recovery confirms startup; results are logged once. Verification failures, restores and rollbacks have distinct events.
+
 ## 0.9.33.106
 
 - Moved Release signing keys, public-key controls and the Read me guide into a dedicated Signing keys tab alongside the existing Maintenance tabs. Update and backup controls stay within their respective tabs.
