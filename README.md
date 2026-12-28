@@ -1,5 +1,14 @@
 # PhotoView
 
+## Latest application source: 0.9.33.94
+
+The [current application source](src/README.md) includes separate Email and
+WhatsApp Integration tabs with setup guides, approval-only group upload links,
+photo sharing, and Explorer-style folders on Images and USB Import.
+See the [latest change notes](CHANGELOG.md). This source snapshot is separate
+from the signed installer/update assets under Releases; publishing the source
+does not change which signed update existing devices download.
+
 Turn a Raspberry Pi and an HDMI screen into a family photo frame. Manage photos, videos, music, birthdays and people from a browser on your home network.
 
 **New frame?** Start below. **Already running PhotoView?** Use **Maintenance → Updates**. No GitHub account or token is needed.
