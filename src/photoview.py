@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.102"
+VERSION = "0.9.33.103"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -1071,6 +1071,7 @@ def playback_state():
     if row:
         try: default.update(json.loads(row['value']))
         except Exception: pass
+    default.setdefault('show_day',default.get('show_date') is True)
     folders=[p.name for p in sorted((p for p in MEDIA.iterdir() if p.is_dir() and not p.is_symlink()),key=album_sorter())]
     available=folders
     if default['folders'] is None: default['folders']=available
@@ -3916,10 +3917,10 @@ document.getElementById('change-password').onsubmit=async function(e){
         except Exception: info=[]
         current={x.get('ifname'):','.join(a.get('local','') for a in x.get('addr_info',[]) if a.get('family')=='inet') or 'No IPv4 address' for x in info}
         with connect() as db: cfg={x['key']:x['value'] for x in db.execute("SELECT key,value FROM settings WHERE key LIKE 'net_%'").fetchall()}
-        body='<h2>Wi-Fi networks</h2><p><button type="button" id="wifi-scan">Scan again</button> <span id="wifi-result" role="status"></span></p>\n<div id="wifi-list"></div>\n<form id="wifi-join" hidden method="post">\n<h3 id="wifi-name"></h3>\n<p>Switching networks may disconnect this page. Ethernet will stay available if connected.</p>\n<label id="wifi-label">Wi-Fi password<br><input type="password" id="wifi-key" autocomplete="off" maxlength="64"></label>\n<button id="wifi-connect" type="submit">Connect</button> <button id="wifi-cancel" type="button">Cancel</button>\n</form>\n<style>\n#wifi-list{display:grid;gap:7px;max-height:390px;overflow:auto;margin-bottom:12px}\n#wifi-list button{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;text-align:left;gap:14px;margin:0;background:var(--field);color:var(--text);border:1px solid var(--line);padding:13px}\n#wifi-list button[aria-pressed=true],#wifi-list button:hover{border-color:var(--accent);background:var(--wash)}\n#wifi-list strong{overflow-wrap:anywhere;white-space:pre-wrap}#wifi-list small{font-weight:400}\n#wifi-list span{color:var(--accent);font-variant-numeric:tabular-nums}\n#wifi-join{border-top:1px solid var(--line);padding-top:14px}\n#wifi-label[hidden],#wifi-join[hidden]{display:none}\n@media(max-width:560px){#wifi-list button{grid-template-columns:1fr auto;gap:4px}#wifi-list small{grid-row:2}#wifi-list span{grid-row:1;grid-column:2}}\n</style>\n<script>\n(()=>{\nconst el=id=>document.getElementById("wifi-"+id),form=el("join"),key=el("key"),status=el("result"),list=el("list");\nlet selected=null,busy=false;\nfunction reset(){\n form.hidden=true;key.value="";selected=null;\n list.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed","false"));\n}\nasync function request(action,data={}){\n const r=await fetch("/api/network/wifi/"+action,{method:"POST",headers:{"Content-Type":"application/json","X-PhotoView":"wifi"},body:JSON.stringify(data)});\n if(r.status===401)throw Error("Sign in again.");\n if(!r.ok&&r.status===504)throw Error("Connection timed out. Scan again to verify.");\n const x=await r.json();if(!r.ok)throw Error(x.detail||"Wi-Fi request failed.");return x;\n}\nfunction select(n,b){\n if(busy)return;\n reset();selected=n;b.setAttribute("aria-pressed","true");\n if(n.active){status.textContent="Already connected to "+n.name;return}\n if(n.kind==="other"){status.textContent="This security type requires setup on the Pi.";return}\n if(location.protocol!=="https:"){\n  const a=document.createElement("a");a.href="https://"+location.hostname+"/network";a.textContent="Open Network over HTTPS";\n  status.replaceChildren(a," to enter a password.");return;\n }\n form.hidden=false;el("name").textContent="Connect to "+n.name;\n key.required=n.kind==="personal";el("label").hidden=!key.required;\n status.textContent=key.required?"Enter the password below.":"Open network. Traffic may be visible to others.";\n if(key.required)key.focus();else el("connect").focus();\n}\nfunction lock(state){busy=state;for(const id of ["scan","connect","cancel"])el(id).disabled=state}\nasync function scan(note=""){\n reset();lock(true);list.replaceChildren();status.textContent=note+"Scanning…";\n try{\n  const {networks}=await request("scan");\n  for(const n of networks){\n   const b=document.createElement("button");b.type="button";b.setAttribute("aria-pressed","false");\n   for(const [tag,text] of [["strong",n.name],["small",n.security],["span",(n.active?"Connected · ":"")+n.signal+"%"]]){\n    const part=document.createElement(tag);part.textContent=text;b.append(part);\n   }\n   b.onclick=()=>select(n,b);list.append(b);\n  }\n  status.textContent=note+(networks.length?networks.length+" networks found":"No visible networks found.");\n }catch(e){status.textContent=e.message}finally{lock(false)}\n}\nel("scan").onclick=()=>scan();el("cancel").onclick=reset;\nform.onsubmit=async e=>{\n e.preventDefault();if(busy||!selected)return;\n lock(true);status.textContent="Connecting to "+selected.name+"…";\n try{\n  const pending=request("connect",{name:selected.name,mac:selected.mac,security:selected.security,password:key.value});\n  key.value="";await pending;await scan("Connected. ");\n  const r=await fetch("/network",{cache:"no-store"});\n  if(r.ok){const doc=new DOMParser().parseFromString(await r.text(),"text/html");for(const id of ["eth0","wlan0"]){const old=document.getElementById("ip-"+id),fresh=doc.getElementById("ip-"+id);if(old&&fresh)old.textContent=fresh.textContent}}\n }catch(e){status.textContent=e.message||"Reconnect to the Pi and check Network."}finally{lock(false)}\n};\nscan();\n})();\n</script><h2>Network interfaces</h2><p>IPv4 changes below are staged only. Wi-Fi connections above take effect immediately.</p>'
+        body=WIFI_PANEL_HTML+'<h2>Network interfaces</h2><p>IPv4 profiles below are staged only. Wi-Fi controls above take effect immediately.</p>'
         for dev,label in (('eth0','Ethernet'),('wlan0','Wi-Fi')):
             mode=cfg.get(f'net_{dev}_mode','dhcp'); addr=cfg.get(f'net_{dev}_address',''); gateway=cfg.get(f'net_{dev}_gateway',''); dns=cfg.get(f'net_{dev}_dns','')
-            body+=f'<section style="border-top:1px solid #445;padding-top:12px"><h3>{label} ({dev})</h3><p>Current IPv4: <code id="ip-{dev}">{escape(current.get(dev,"Not detected"))}</code></p><label>Mode <select id="mode-{dev}"><option value="dhcp" {"selected" if mode=="dhcp" else ""}>DHCP</option><option value="static" {"selected" if mode=="static" else ""}>Static IPv4</option></select></label> <label>Address/prefix <input id="addr-{dev}" placeholder="192.0.2.10/24" value="{escape(addr,quote=True)}"></label> <label>Gateway <input id="gw-{dev}" placeholder="192.0.2.1" value="{escape(gateway,quote=True)}"></label> <label>DNS <input id="dns-{dev}" placeholder="1.1.1.1,8.8.8.8" value="{escape(dns,quote=True)}"></label> <button onclick="saveNet(\'{dev}\')">Save {label} profile</button></section>'
+            body+=f'<section data-network-device="{dev}" style="border-top:1px solid #445;padding-top:12px"><h3>{label} ({dev})</h3><p>Current IPv4: <code id="ip-{dev}">{escape(current.get(dev,"Not detected"))}</code></p><label>Mode <select id="mode-{dev}"><option value="dhcp" {"selected" if mode=="dhcp" else ""}>DHCP</option><option value="static" {"selected" if mode=="static" else ""}>Static IPv4</option></select></label> <label>Address/prefix <input id="addr-{dev}" placeholder="192.0.2.10/24" value="{escape(addr,quote=True)}"></label> <label>Gateway <input id="gw-{dev}" placeholder="192.0.2.1" value="{escape(gateway,quote=True)}"></label> <label>DNS <input id="dns-{dev}" placeholder="1.1.1.1,8.8.8.8" value="{escape(dns,quote=True)}"></label> <button onclick="saveNet(\'{dev}\')">Save {label} profile</button></section>'
         body+='<p id="netresult"></p><script>async function saveNet(dev){let d={device:dev,mode:document.querySelector("#mode-"+dev).value,address:document.querySelector("#addr-"+dev).value,gateway:document.querySelector("#gw-"+dev).value,dns:document.querySelector("#dns-"+dev).value};let r=await fetch("/api/network/profile",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(d)}),x=await r.json();document.querySelector("#netresult").textContent=r.ok?"Profile saved for review. Live network settings have not changed.":x.detail}</script>'
     elif section=='database':
         body=''
@@ -4640,6 +4641,9 @@ for(const folder of document.querySelectorAll('.folder-drop')){
 #play-options .play-group{padding:18px 0;border-top:1px solid var(--line);margin-top:16px}
 #play-options .time-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(255px,34%);align-items:center;gap:20px}
 #play-options .time-grid .play-row{grid-template-columns:1fr 1fr;align-items:end}
+#play-options .date-options{display:grid;gap:10px}
+#play-options .date-options label{padding:10px 12px;min-height:44px;border:1px solid var(--line);border-radius:9px;background:var(--field);white-space:nowrap}
+#play-options .date-options input{margin:0;width:18px;height:18px;flex:none}
 #play-options fieldset{margin:0;padding:0;border:none;min-width:0}
 #play-options legend{padding:0;margin-bottom:7px}
 #play-options .corners{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:10px;background:var(--field);border:1px solid var(--line);border-radius:14px}
@@ -4663,18 +4667,19 @@ for(const folder of document.querySelectorAll('.folder-drop')){
 <div class="time-grid"><div><div class="play-row">
 <label>Time format<select id="hdmi-clock">{clock_options}</select></label>
 <label>Time size<select id="clock-size">{size_options('clock_size')}</select></label></div>
-<div class="play-row"><label style="align-self:center"><input type="checkbox" id="show-date" {"checked" if config.get("show_date") else ""}> Show day and date</label>
+<div class="play-row"><div class="date-options"><label><input type="checkbox" id="show-day" {"checked" if config.get("show_day",config.get("show_date")) else ""}> Show day</label>
+<label><input type="checkbox" id="show-date" {"checked" if config.get("show_date") else ""}> Show date</label></div>
 <label>Date size<select id="date-size">{size_options('date_size')}</select></label></div></div>
 <fieldset><legend>Screen corner</legend><div class="corners">{corners}</div></fieldset></div>
-<small>The date appears below the time. You can also show either one on its own.</small></div></div>'''
+<small>Day and date appear below the time. Each option can be shown independently.</small></div></div>'''
         body+='''<script>
 (()=>{
  const field=id=>document.getElementById(id);
  function syncSizes(){
   field('clock-size').disabled=field('hdmi-clock').value==='off';
-  field('date-size').disabled=!field('show-date').checked
+  field('date-size').disabled=!field('show-date').checked&&!field('show-day').checked
  }
- for(const id of ['hdmi-clock','show-date'])field(id).onchange=syncSizes;
+ for(const id of ['hdmi-clock','show-day','show-date'])field(id).onchange=syncSizes;
  syncSizes()
 })();
 </script>'''
@@ -4779,10 +4784,16 @@ try{firstPhoto=!sessionStorage.getItem('ip-shown')}catch{}
 const clockBadge=document.getElementById('clock-badge');
 const clockPanel=document.getElementById('clock-panel'),dateLine=document.getElementById('date-line');
 const dateFormat=new Intl.DateTimeFormat('en-AU',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+const dateOnlyFormat=new Intl.DateTimeFormat('en-AU',{day:'numeric',month:'long',year:'numeric'});
+const dayOnlyFormat=new Intl.DateTimeFormat('en-AU',{weekday:'long'});
+function clockDateText(config,now){
+ const day=config.show_day??config.show_date,date=config.show_date;
+ return date?(day?dateFormat:dateOnlyFormat).format(now):day?dayOnlyFormat.format(now):'';
+}
 function updateClock(){
  const format=cfg?.clock_format;
  clockBadge.hidden=format!=='12'&&format!=='24';
- dateLine.hidden=!cfg?.show_date;
+ dateLine.hidden=!(cfg?.show_day??cfg?.show_date)&&!cfg?.show_date;
  clockPanel.hidden=clockBadge.hidden&&dateLine.hidden;
  const corner=clockPanel.hidden?'top-right':(cfg.clock_corner||'top-right');
  if(clockPanel.dataset.corner!==corner){
@@ -4800,7 +4811,7 @@ function updateClock(){
  clockPanel.style.fontSize=({small:'1.9vw',medium:'clamp(18px,2.6vw,68px)',large:'3.5vw',xl:'4.5vw'})[cfg.clock_size]||'2.6vw';
  dateLine.style.fontSize=({small:'1.15vw',medium:'1.55vw',large:'2vw',xl:'2.45vw'})[cfg.date_size]||'1.55vw';
  if(!dateLine.hidden){
-  const dateText=dateFormat.format(now);
+  const dateText=clockDateText(cfg,now);
   if(dateLine.textContent!==dateText)dateLine.textContent=dateText
  }
  if(clockBadge.hidden)return;
@@ -5346,7 +5357,7 @@ PLAYBACK_AUTOSAVE_HTML=AUTO_SAVE_SCRIPT+r'''<p><span id="playback-result" role="
   read:()=>({folders:[...root.querySelectorAll('.play-folder:checked')].map(x=>x.value),order:get('slide-order').value,
    show_year:get('show-year').checked,clock_corner:root.querySelector('input[name=clock-corner]:checked').value,
    clock_format:get('hdmi-clock').value,clock_size:get('clock-size').value,date_size:get('date-size').value,
-   show_date:get('show-date').checked,interval:Number(get('interval').value),transition:get('transition').value,
+   show_day:get('show-day').checked,show_date:get('show-date').checked,interval:Number(get('interval').value),transition:get('transition').value,
    video_muted:get('video-muted').checked}),
   write:async value=>{
    const r=await fetch('/api/playback/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value),keepalive:true,signal:AbortSignal.timeout(20000)});
@@ -5528,6 +5539,7 @@ async def save_playback_settings(req:Request,u=Depends(require_admin)):
     if not isinstance(corner,str) or corner not in CLOCK_CORNERS:raise HTTPException(400,'Choose a screen corner.')
     config['clock_corner']=corner
     config['clock_format']=clock
+    config['show_day']=data.get('show_day',old_config.get('show_day',old_config.get('show_date',False))) is True
     config['show_date']=data.get('show_date',old_config.get('show_date',False)) is True
     for key in ('clock_size','date_size'):
         value=data.get(key,old_config.get(key,'medium'))
@@ -6135,6 +6147,96 @@ async def record_ui_event(req:Request,u=Depends(current_user)):
     audit(u['username'],'ui_button_pressed',f'{page_name} · {button}')
     return {'ok':True,'recorded':True}
 
+WIFI_PANEL_HTML=r'''<h2>Wi-Fi</h2>
+<p id="wifi-state" role="status">Checking Wi-Fi hardware…</p>
+<p><button type="button" id="wifi-refresh">Refresh Wi-Fi status</button> <button type="button" id="wifi-toggle" disabled>Turn Wi-Fi on</button> <button type="button" id="wifi-scan" disabled>Scan again</button></p>
+<p id="wifi-setup" hidden>Wi-Fi controls need a one-time setup update. <a href="https://github.com/Wilhelm-Integration/PhotoView-Updates#wifi-control" target="_blank" rel="noopener noreferrer">Setup instructions</a></p>
+<p id="wifi-result" role="status"></p><div id="wifi-list"></div>
+<form id="wifi-join" hidden method="post"><h3 id="wifi-name"></h3>
+<p>Switching networks may disconnect this page. Ethernet will stay available if connected.</p>
+<label id="wifi-label">Wi-Fi password<br><input type="password" id="wifi-key" autocomplete="off" maxlength="64"></label>
+<button id="wifi-connect" type="submit">Connect</button> <button id="wifi-cancel" type="button">Cancel</button></form>
+<style>
+#wifi-list{display:grid;gap:7px;max-height:390px;overflow:auto;margin-bottom:12px}
+#wifi-list button{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;text-align:left;gap:14px;margin:0;background:var(--field);color:var(--text);border:1px solid var(--line);padding:13px}
+#wifi-list button[aria-pressed=true],#wifi-list button:hover{border-color:var(--accent);background:var(--wash)}
+#wifi-list strong{overflow-wrap:anywhere;white-space:pre-wrap}#wifi-list small{font-weight:400}#wifi-list span{color:var(--accent);font-variant-numeric:tabular-nums}
+#wifi-join{border-top:1px solid var(--line);padding-top:14px}
+#wifi-label[hidden],#wifi-join[hidden],#wifi-toggle[hidden],#wifi-setup[hidden]{display:none}
+@media(max-width:560px){#wifi-list button{grid-template-columns:1fr auto;gap:4px}#wifi-list small{grid-row:2}#wifi-list span{grid-row:1;grid-column:2}}
+</style><script>
+(()=>{
+const el=id=>document.getElementById('wifi-'+id),form=el('join'),key=el('key'),result=el('result'),list=el('list');
+let selected=null,busy=false,current=null;
+function reset(){form.hidden=true;key.value='';selected=null;list.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed','false'))}
+function lock(value){
+ busy=value;el('refresh').disabled=value;el('scan').disabled=value||current?.state!=='enabled';
+ el('toggle').disabled=value||!current?.supported||!current?.control_available||current?.state==='hardware-blocked';
+ for(const id of ['connect','cancel'])el(id).disabled=value;
+}
+function paint(value){
+ current=value;el('toggle').hidden=!value.supported;el('toggle').textContent=value.enabled?'Turn Wi-Fi off':'Turn Wi-Fi on';
+ el('setup').hidden=!value.supported||value.control_available;
+ el('state').textContent=!value.supported?'No Wi-Fi adapter detected on this Pi. Ethernet can still be used.':
+  !value.control_available?'Wi-Fi adapter detected. '+(value.message||'Wi-Fi controls need a setup update.'):
+  value.state==='hardware-blocked'?'Wi-Fi is blocked by hardware. Release the hardware switch to enable it.':
+  value.enabled?'Wi-Fi is on'+(value.wifi_connected?' and connected.':'. Choose a network below.'):'Wi-Fi is turned off. Turn it on to scan or connect.';
+ const profile=document.querySelector('[data-network-device="wlan0"]');if(profile)profile.hidden=!value.supported;
+ lock(busy);
+}
+async function request(action,data={}){
+ const r=await fetch('/api/network/wifi/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-PhotoView':'wifi'},body:JSON.stringify(data)});
+ if(r.status===401)throw Error('Sign in again.');
+ if(r.status===504)throw Error('Connection timed out. Refresh Wi-Fi status.');
+ const x=await r.json();if(!r.ok)throw Error(x.detail||'Wi-Fi request failed.');return x;
+}
+async function scan(){
+ if(busy||current?.state!=='enabled')return;reset();lock(true);list.replaceChildren();result.textContent='Scanning…';
+ try{
+  const x=await request('scan');
+  for(const n of x.networks){
+   const b=document.createElement('button');b.type='button';b.setAttribute('aria-pressed','false');
+   for(const [tag,text] of [['strong',n.name],['small',n.security],['span',(n.active?'Connected · ':'')+n.signal+'%']]){const part=document.createElement(tag);part.textContent=text;b.append(part)}
+   b.onclick=()=>select(n,b);list.append(b);
+  }
+  result.textContent=x.networks.length?x.networks.length+' networks found':'No visible networks found.';
+ }catch(e){result.textContent=e.message}finally{lock(false)}
+}
+async function refresh(scanAfter=false){
+ if(busy)return;reset();list.replaceChildren();lock(true);result.textContent='';
+ try{paint(await request('status'))}catch(e){current=null;el('state').textContent='Wi-Fi status unavailable.';result.textContent=e.message}finally{lock(false)}
+ if(scanAfter&&current?.state==='enabled')await scan();
+}
+function select(n,b){
+ if(busy)return;reset();selected=n;b.setAttribute('aria-pressed','true');
+ if(n.active){result.textContent='Already connected to '+n.name;return}
+ if(n.kind==='other'){result.textContent='This security type requires setup on the Pi.';return}
+ if(location.protocol!=='https:'){result.textContent='Open the Network page over HTTPS to enter a password.';return}
+ form.hidden=false;el('name').textContent='Connect to '+n.name;key.required=n.kind==='personal';el('label').hidden=!key.required;
+ result.textContent=key.required?'Enter the password below.':'Open network. Traffic may be visible to others.';
+ if(key.required)key.focus();else el('connect').focus();
+}
+el('refresh').onclick=()=>refresh(true);el('scan').onclick=scan;el('cancel').onclick=reset;
+el('toggle').onclick=async()=>{
+ if(busy||!current?.supported||!current.control_available)return;
+ const enabled=!current.enabled;
+ if(!enabled&&!confirm('Turn Wi-Fi off? Wi-Fi connections will close. Use Ethernet or local access to turn it back on if this page disconnects.'))return;
+ reset();list.replaceChildren();lock(true);result.textContent=enabled?'Turning Wi-Fi on…':'Turning Wi-Fi off…';
+ try{paint(await request('radio',{enabled,confirm_disconnect:!enabled}));result.textContent=enabled?'Wi-Fi enabled.':'Wi-Fi disabled.'}
+ catch(e){result.textContent=e.message||'Connection lost. Reconnect over Ethernet and refresh Wi-Fi status.'}
+ finally{lock(false)}
+ if(current?.state==='enabled')await scan();
+};
+form.onsubmit=async e=>{
+ e.preventDefault();if(busy||!selected)return;lock(true);result.textContent='Connecting to '+selected.name+'…';
+ try{const pending=request('connect',{name:selected.name,mac:selected.mac,security:selected.security,password:key.value});key.value='';await pending;lock(false);await refresh(true)}
+ catch(e){result.textContent=e.message||'Reconnect to the Pi and check Network.'}finally{lock(false)}
+};
+refresh(true);
+})();
+</script>
+'''
+
 def wifi_command(payload):
     import socket
     try:
@@ -6151,16 +6253,29 @@ def wifi_command(payload):
 
 @app.post('/api/network/wifi/{action}')
 async def wifi_request(action:str,req:Request,u=Depends(require_admin)):
-    if action not in ('scan','connect') or req.headers.get('x-photoview')!='wifi':
+    if action not in ('status','radio','scan','connect') or req.headers.get('x-photoview')!='wifi':
         raise HTTPException(400,'Use the Network page')
     data=await req.json()
-    if action=='connect' and req.url.scheme!='https':
-        raise HTTPException(400,'Open the Network page over HTTPS to connect.')
+    if not isinstance(data,dict):raise HTTPException(400,'Invalid Wi-Fi request')
+    if action in ('connect','radio') and req.url.scheme!='https':
+        raise HTTPException(400,'Open the Network page over HTTPS to change Wi-Fi.')
     payload={k:data.get(k,'') for k in ('name','mac','security','password')}
     payload['action']=action
-    result=await asyncio.to_thread(wifi_command,payload)
-    if action=='connect':audit(u['username'],'wifi_connected','wlan0')
+    if action=='radio':
+        if type(data.get('enabled')) is not bool:raise HTTPException(400,'Choose Wi-Fi on or off.')
+        if data['enabled'] is False and data.get('confirm_disconnect') is not True:
+            raise HTTPException(400,'Confirm before turning Wi-Fi off; wireless connections will close.')
+        payload.update(enabled=data['enabled'],confirm_disconnect=data.get('confirm_disconnect') is True)
+    try:result=await asyncio.to_thread(wifi_command,payload)
+    except HTTPException as exc:
+        if action!='status':raise
+        devices=sorted(p.parent.name for p in Path('/sys/class/net').glob('*/wireless'))
+        result=dict(supported=bool(devices),devices=devices,enabled=None,state='unavailable' if devices else 'absent',
+                    control_available=False,message='Wi-Fi controls need a setup update.' if exc.detail=='Unknown action.' else str(exc.detail))
+    if action=='connect':audit(u['username'],'wifi_connected',result.get('interface','Wi-Fi'))
+    if action=='radio':audit(u['username'],'wifi_radio_enabled' if result.get('enabled') else 'wifi_radio_disabled','Wi-Fi radio')
     return result
+
 
 def interface_ips():
     try:

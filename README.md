@@ -1,7 +1,7 @@
 # PhotoView
 
 
-## Latest installer and update: 0.9.33.102
+## Latest installer and update: 0.9.33.103
 
 Download the clean installer or signed `.pvu` update from
 [Releases](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/latest).
@@ -9,7 +9,7 @@ Download the clean installer or signed `.pvu` update from
 their first update from a version older than 0.9.33.95.** Follow the [migration guide](release-tools/README.md).
 Fresh installers already include the new public key.
 
-**New in 0.9.33.102:** The installed version sits immediately below the sign-in card. New standard and light installations connect to this GitHub repository and enable daily checks plus automatic installation of verified stable updates by default. Existing update preferences are preserved. Confirmed uploads get a green tick, with separate indicators for uploading, failed and unconfirmed files; indicators also appear in the upload log. The sign-in page shows the installed build (including `-light`). New installations use **admin / admin** and require a new password of at least 12 characters at first sign-in. Normal application APIs stay locked until that change. Existing passwords are preserved by updates. Show password remains available. Includes a Pi 3 / 1 GB lightweight profile, shown in the application as **0.9.33.102-light**. Standard mode shows **0.9.33.102**. Standard and Pi 3 modes use the same signed release and update files; choose the mode during installation. Pi 3 first-run and signature checks passed on hardware; HDMI playback and long-running stability are still awaiting testing.
+**New in 0.9.33.103:** Network shows Wi-Fi hardware/radio status and an on/off control. Playback has separate Show day and Show date rows and independent display settings. The installed version sits immediately below the sign-in card. New standard and light installations connect to this GitHub repository and enable daily checks plus automatic installation of verified stable updates by default. Existing update preferences are preserved. Confirmed uploads get a green tick, with separate indicators for uploading, failed and unconfirmed files; indicators also appear in the upload log. The sign-in page shows the installed build (including `-light`). New installations use **admin / admin** and require a new password of at least 12 characters at first sign-in. Normal application APIs stay locked until that change. Existing passwords are preserved by updates. Show password remains available. Includes a Pi 3 / 1 GB lightweight profile, shown in the application as **0.9.33.103-light**. Standard mode shows **0.9.33.103**. Standard and Pi 3 modes use the same signed release and update files; choose the mode during installation. Pi 3 first-run and signature checks passed on hardware; HDMI playback and long-running stability are still awaiting testing.
 
 **Maintenance → Release signing keys** includes a **Read me** guide for
 adding public keys and updating existing Pis. This version also includes separate Email and WhatsApp Integration tabs with
@@ -44,13 +44,13 @@ Connect HDMI and boot. Sign in at the Pi with a keyboard or open a terminal on y
 
 **Fresh installations only:** choose one command below and paste it into **PuTTY or the Pi terminal**, signed in as your first Linux user (`pi` or `raspberry`), without `sudo`. Each command downloads the [installer](install.py) and installs the latest stable release for the selected profile. Existing installations should use **Maintenance → Updates**. Only proceed if you trust this repository. The setup uses administrator privileges to install packages and configure services.
 
-### Standard 0.9.33.102 — Pi 5 with 4 GB or more
+### Standard 0.9.33.103 — Pi 5 with 4 GB or more
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/install.py -o install.py && python3 install.py --mode standard
 ```
 
-### Lightweight 0.9.33.102-light — Pi 3 with 1 GB RAM
+### Lightweight 0.9.33.103-light — Pi 3 with 1 GB RAM
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/install.py -o install.py && python3 install.py --mode pi3
@@ -65,7 +65,7 @@ approval remain available. Smooth video playback is not guaranteed.
 Alternatively, `python3 install.py` selects the mode automatically. A 1 GB Pi
 selects `pi3`; Pi 5 with 4 GB or more selects `standard`; supported 2 GB models
 select `lite`. These are profiles of one application, with one clean ZIP and
-one signed update, rather than separate applications. Release tags and asset filenames keep the numeric version `0.9.33.102` for updater compatibility; `-light` identifies the running Pi 3 build. Use the bootstrap above
+one signed update, rather than separate applications. Release tags and asset filenames keep the numeric version `0.9.33.103` for updater compatibility; `-light` identifies the running Pi 3 build. Use the bootstrap above
 to select Pi 3 mode; directly running an extracted ZIP's `kit/install.sh` uses
 its standard configuration and does not select the Pi 3 safeguards.
 
@@ -117,6 +117,21 @@ Fresh standard and Pi 3 installations enable **Check daily for stable releases**
 
 **Maintenance → Updates** checks GitHub daily. Choose **Save and check now** for an immediate check, then **Download and verify**. Review the version, enter `UPDATE` and choose **Apply and restart**. Check the installed version after restart. For offline updates use the signed `.pvu` file from [Releases](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases). The clean installer ZIP is for a fresh Pi.
 
+<a id="wifi-control"></a>
+## Wi-Fi control
+
+The Network page distinguishes **no Wi-Fi adapter detected**, **Wi-Fi off**, **Wi-Fi on**, and **hardware blocked**. An administrator can turn the Wi-Fi radio on or off without removing saved networks. Turning it off requires confirmation because Wi-Fi connections will close; use Ethernet or local access to turn it back on if your browser disconnects. Ethernet is not switched off.
+
+Fresh installers include the updated Wi-Fi service. Existing installations need a one-time service update to use the new switch; the normal signed application update cannot replace this protected system file. In PuTTY as the Pi's first user, download and review the service from this trusted repository, then install it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/src/photoview-wifi.py -o photoview-wifi.py
+python3 -m py_compile photoview-wifi.py
+sudo install -m 644 photoview-wifi.py /usr/local/lib/photoview-wifi.py
+```
+
+Refresh the Network page afterward. This setup step does not turn Wi-Fi on or off and needs no Pi reboot. If NetworkManager is unavailable or a driver/adapter is not detected, the page reports that rather than treating it as an empty scan.
+
 ## Troubleshooting
 
 | Symptom | What to check |
@@ -145,7 +160,7 @@ Never upload a personal backup, token or signing key to GitHub.
 
 | Release | Changes |
 | --- | --- |
-| [v0.9.33.102](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.102) | Pi 3 / 1 GB profile, first-user account support and instructions for both standard and Pi 3 installations. |
+| [v0.9.33.103](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.103) | Pi 3 / 1 GB profile, first-user account support and instructions for both standard and Pi 3 installations. |
 | [v0.9.33.72](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.72) | GitHub download progress, verification messages and nearby install controls. Full clean installer available. |
 | [v0.9.33.71](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.71) | First public signed update. Newly generated certificates use the Pi’s current network addresses. |
 

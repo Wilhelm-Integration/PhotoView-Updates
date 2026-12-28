@@ -1,5 +1,10 @@
 # Changes
 
+## 0.9.33.103
+
+- Network reports missing Wi-Fi hardware, disabled radio and hardware block separately; added a confirmed on/off control that only changes Wi-Fi, plus adapter-aware scanning. New installers include the updated restricted service; older Pis need the documented one-time service setup.
+- Playback separates Show day and Show date into their own rows and settings. Existing combined day/date displays retain both when migrated; day-only/date-only display is supported. Changes still save automatically.
+
 ## 0.9.33.102
 
 - Positioned the installed version immediately below the sign-in card, centered with it as one block, in standard and light profiles.
