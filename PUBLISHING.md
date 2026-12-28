@@ -6,7 +6,15 @@ for common secret patterns and whitespace errors, and pushes without force.
 It does not upload the workspace, personal media, databases, certificates,
 backups, saved passwords or release-signing keys.
 
-One-time setup on that PC:
+The maintenance PC can also publish with the owner's saved GitHub token file.
+The script reads it through a scoped Git credential prompt helper; the token
+is never embedded in a Git command, project file or commit. The configured
+token passed GitHub API authentication and a dry-run push on 2026-12-28.
+Run the script under the owner's Windows account so the credential file is
+accessible. An alternative file can be selected with `-TokenFile <path>`.
+Token validity can change if it expires, is revoked or loses repository access.
+
+Alternative one-time setup with Git Credential Manager:
 
 ```powershell
 ./Publish-GitHub.ps1 -Connect -PrepareOnly
