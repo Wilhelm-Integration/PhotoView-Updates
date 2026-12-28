@@ -1,12 +1,10 @@
 # Changes
 
-## 0.9.33.99 (source only; installer/update not published)
+## 0.9.33.99
 
-- Added Show password to the required first-login password-change screen; it starts hidden and hides again on save or when returning to the page.
-
-- Fresh standard and lightweight installations now use the shared temporary `admin` password `#Integration#`, with a required password confirmation at first sign-in. Reusing the temporary password is allowed. Each installation still hashes it with its own random salt.
-- First-run setup refuses an existing database. Normal application updates preserve existing accounts and passwords. README documents the new setup login.
-
+- Added Show password to the first-login password screen in standard and light profiles. Passwords start hidden and hide again on save or when returning to the page.
+- Fresh installations generate a unique temporary admin password, printed during setup. No fixed password is embedded in the installer. Reusing the generated temporary password remains allowed.
+- First-run setup refuses an existing database; normal application updates preserve existing accounts and passwords.
 
 ## 0.9.33.98
 

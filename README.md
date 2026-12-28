@@ -1,8 +1,7 @@
 # PhotoView
 
-**Release status:** the latest downloadable installer/update is 0.9.33.98. Version 0.9.33.99 source includes the first-login Show password control, but its installer/update has not been published.
 
-## Latest installer and update: 0.9.33.98
+## Latest installer and update: 0.9.33.99
 
 Download the clean installer or signed `.pvu` update from
 [Releases](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/latest).
@@ -10,7 +9,7 @@ Download the clean installer or signed `.pvu` update from
 their first update from a version older than 0.9.33.95.** Follow the [migration guide](release-tools/README.md).
 Fresh installers already include the new public key.
 
-**New in 0.9.33.98:** a Pi 3 / 1 GB lightweight profile, shown in the application as **0.9.33.98-light**. Standard mode shows **0.9.33.98**. Standard and Pi 3 modes use the same signed release and update files; choose the mode during installation. Pi 3 first-run and signature checks passed on hardware; HDMI playback and long-running stability are still awaiting testing.
+**New in 0.9.33.99:** Show password on the first-login password screen. Each fresh installation generates its own temporary admin password; updates preserve existing passwords. Includes a Pi 3 / 1 GB lightweight profile, shown in the application as **0.9.33.99-light**. Standard mode shows **0.9.33.99**. Standard and Pi 3 modes use the same signed release and update files; choose the mode during installation. Pi 3 first-run and signature checks passed on hardware; HDMI playback and long-running stability are still awaiting testing.
 
 **Maintenance → Release signing keys** includes a **Read me** guide for
 adding public keys and updating existing Pis. This version also includes separate Email and WhatsApp Integration tabs with
@@ -45,14 +44,14 @@ Connect HDMI and boot. Sign in at the Pi with a keyboard or open a terminal on y
 
 Run these commands **in the Pi terminal or PuTTY**, signed in as your first Linux user (`pi` or `raspberry`), without `sudo`. It downloads the [installer](install.py) and runs it. Only proceed if you trust this repository. The setup uses administrator privileges to install packages and configure services.
 
-### Standard 0.9.33.98 — Pi 5 with 4 GB or more
+### Standard 0.9.33.99 — Pi 5 with 4 GB or more
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/install.py -o install.py
 python3 install.py --mode standard
 ```
 
-### Lightweight 0.9.33.98-light — Pi 3 with 1 GB RAM
+### Lightweight 0.9.33.99-light — Pi 3 with 1 GB RAM
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/install.py -o install.py
@@ -68,7 +67,7 @@ approval remain available. Smooth video playback is not guaranteed.
 Alternatively, `python3 install.py` selects the mode automatically. A 1 GB Pi
 selects `pi3`; Pi 5 with 4 GB or more selects `standard`; supported 2 GB models
 select `lite`. These are profiles of one application, with one clean ZIP and
-one signed update, rather than separate applications. Release tags and asset filenames keep the numeric version `0.9.33.98` for updater compatibility; `-light` identifies the running Pi 3 build. Use the bootstrap above
+one signed update, rather than separate applications. Release tags and asset filenames keep the numeric version `0.9.33.99` for updater compatibility; `-light` identifies the running Pi 3 build. Use the bootstrap above
 to select Pi 3 mode; directly running an extracted ZIP's `kit/install.sh` uses
 its standard configuration and does not select the Pi 3 safeguards.
 
@@ -140,7 +139,7 @@ Never upload a personal backup, token or signing key to GitHub.
 
 | Release | Changes |
 | --- | --- |
-| [v0.9.33.98](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.98) | Pi 3 / 1 GB profile, first-user account support and instructions for both standard and Pi 3 installations. |
+| [v0.9.33.99](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.99) | Pi 3 / 1 GB profile, first-user account support and instructions for both standard and Pi 3 installations. |
 | [v0.9.33.72](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.72) | GitHub download progress, verification messages and nearby install controls. Full clean installer available. |
 | [v0.9.33.71](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.71) | First public signed update. Newly generated certificates use the Pi’s current network addresses. |
 
