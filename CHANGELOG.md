@@ -1,5 +1,10 @@
 # Changes
 
+## 0.9.33.102
+
+- Positioned the installed version immediately below the sign-in card, centered with it as one block, in standard and light profiles.
+- Fresh installations now configure the public repository with daily checking and automatic signed-update installation enabled before background threads start. Existing settings, including disabled updates, are retained.
+
 ## 0.9.33.101
 
 - Added green ticks for confirmed uploads in the batch list and upload log, including uploads awaiting approval. Uploading, failed and unconfirmed files have distinct indicators.
