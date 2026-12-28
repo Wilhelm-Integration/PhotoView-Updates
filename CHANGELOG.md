@@ -1,6 +1,6 @@
 # Changes
 
-## 0.9.33.99
+## 0.9.33.99 (source only; installer/update not published)
 
 - Added Show password to the required first-login password-change screen; it starts hidden and hides again on save or when returning to the page.
 
