@@ -1,5 +1,13 @@
 # Changes
 
+## 0.9.33.98
+
+- Added persistent Pi 3 / 1 GB profile, displayed as `0.9.33.98-light`: bounded 720p photo display copies, serialized thumbnails, a smaller thumbnail cache and Chromium low-memory settings. Originals are preserved.
+- Disabled face scanning and HEIC/MOV conversion in Pi 3 mode; JPEG and 720p H.264 MP4 are recommended. Existing standard installations retain their profile.
+- Installer auto-selects Pi 3 mode for 1 GB devices and supports the first Linux user, including `pi` and `raspberry`. README gives separate installation commands for standard and Pi 3 modes.
+- Three profile/image/build-label tests and seven playback/session checks passed. Clean Pi 3 first-run, bundled dependencies and signed release verification passed on hardware. HDMI playback and long-running stability remain unverified; the target Pi reports undervoltage.
+- Matching clean installer and signed update use the existing release key. No additional key migration is needed from 0.9.33.95 or 0.9.33.96.
+
 ## 0.9.33.96
 
 - Added a Read me button under Maintenance → Release signing keys, with public

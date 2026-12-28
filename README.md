@@ -1,6 +1,6 @@
 # PhotoView
 
-## Latest installer and update: 0.9.33.96
+## Latest installer and update: 0.9.33.98
 
 Download the clean installer or signed `.pvu` update from
 [Releases](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/latest).
@@ -8,7 +8,9 @@ Download the clean installer or signed `.pvu` update from
 their first update from a version older than 0.9.33.95.** Follow the [migration guide](release-tools/README.md).
 Fresh installers already include the new public key.
 
-**Maintenance → Release signing keys** now includes a **Read me** guide for
+**New in 0.9.33.98:** a Pi 3 / 1 GB lightweight profile, shown in the application as **0.9.33.98-light**. Standard mode shows **0.9.33.98**. Standard and Pi 3 modes use the same signed release and update files; choose the mode during installation. Pi 3 first-run and signature checks passed on hardware; HDMI playback and long-running stability are still awaiting testing.
+
+**Maintenance → Release signing keys** includes a **Read me** guide for
 adding public keys and updating existing Pis. This version also includes separate Email and WhatsApp Integration tabs with
 setup guides, approval-only group upload links, photo sharing and Explorer-style
 folders on Images and USB Import. See the [change notes](CHANGELOG.md) and
@@ -22,28 +24,55 @@ Turn a Raspberry Pi and an HDMI screen into a family photo frame. Manage photos,
 
 ## 1. Prepare the Pi
 
-Use a fresh SD card, a Raspberry Pi 5 with 4 GB or more, a suitable power supply, HDMI display and an internet connection. Allow at least 4 GiB free for setup plus space for your photos.
+Use a fresh SD card, a Raspberry Pi 5 with 4 GB or more for standard mode, or a Raspberry Pi 3 with 1 GB for the experimental Pi 3 profile. You also need a suitable power supply, HDMI display and internet connection. Allow at least 4 GiB free for setup plus space for your photos.
 
 In [Raspberry Pi Imager](https://www.raspberrypi.com/software/), select **Raspberry Pi OS Lite (64-bit), Debian Trixie**. Writing the image erases the selected card. Check the drive before you start.
 
 | Setting | Choose |
 | --- | --- |
 | Hostname | A unique name such as `familyframe` |
-| First username | `raspberry` (the installer expects UID 1000) |
+| First username | `pi` or `raspberry` (the first account, UID 1000) |
 | Password | A strong password of your own for the Pi |
 | Network | Ethernet or configure Wi-Fi and country |
 | Time zone | Your local time zone for clocks and birthdays |
 | SSH | Enable if you want to install remotely |
 
-Connect HDMI and boot. Sign in at the Pi with a keyboard or open a terminal on your computer and run `ssh raspberry@familyframe.local`. Substitute your chosen hostname or the Pi’s IP address.
+Connect HDMI and boot. Sign in at the Pi with a keyboard or open a terminal on your computer and run `ssh pi@familyframe.local`. Substitute your chosen username, hostname or the Pi’s IP address. In PuTTY, enter the Pi’s IP address, select SSH, and sign in as that first user.
 
 ## 2. Install PhotoView
 
-Run this line **in the Pi terminal** as `raspberry`. It downloads the [installer](install.py) and runs it. Only proceed if you trust this repository. The setup uses administrator privileges to install packages and configure services.
+Run these commands **in the Pi terminal or PuTTY**, signed in as your first Linux user (`pi` or `raspberry`), without `sudo`. It downloads the [installer](install.py) and runs it. Only proceed if you trust this repository. The setup uses administrator privileges to install packages and configure services.
+
+### Standard 0.9.33.98 — Pi 5 with 4 GB or more
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/install.py -o install.py && python3 install.py
+curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/install.py -o install.py
+python3 install.py --mode standard
 ```
+
+### Lightweight 0.9.33.98-light — Pi 3 with 1 GB RAM
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/install.py -o install.py
+python3 install.py --mode pi3
+```
+
+Pi 3 mode displays photo copies at up to **1280 × 720**, preserves originals,
+serializes thumbnail processing and reduces Chromium/cache usage. Face scanning
+and HEIC/MOV conversion are disabled. Use JPEG photos and H.264 MP4 videos;
+720p video is recommended. USB import, events, Email/WhatsApp upload links and
+approval remain available. Smooth video playback is not guaranteed.
+
+Alternatively, `python3 install.py` selects the mode automatically. A 1 GB Pi
+selects `pi3`; Pi 5 with 4 GB or more selects `standard`; supported 2 GB models
+select `lite`. These are profiles of one application, with one clean ZIP and
+one signed update, rather than separate applications. Release tags and asset filenames keep the numeric version `0.9.33.98` for updater compatibility; `-light` identifies the running Pi 3 build. Use the bootstrap above
+to select Pi 3 mode; directly running an extracted ZIP's `kit/install.sh` uses
+its standard configuration and does not select the Pi 3 safeguards.
+
+The Pi 3 profile remains selected across application updates. Installing a
+`.pvu` update on an existing standard installation does not switch its profile.
+The installer refuses existing installations; use Maintenance for updates.
 
 The installer displays the Pi model, memory and chosen mode. It downloads the newest stable release containing a full clean installer, checks the archive against GitHub’s SHA-256 digest and verifies the application signature during setup. An update-only release may be newer.
 
@@ -68,15 +97,18 @@ The installer requires 64-bit Trixie with Python 3.13. To inspect the hardware a
 | Pi 5, 4 GB or more | Standard | Installation and HDMI playback verified on a 4 GB Pi 5 |
 | Pi 5, 2 GB | Lite | Experimental |
 | Pi 4 or Pi 400, 2 GB or more | Lite | Experimental, no physical hardware test |
-| Under 1,500 MiB usable RAM or 32-bit OS | Setup stops | Unsupported |
+| Pi 3, 1 GB (at least 768 MiB usable) | Pi 3 | Experimental: first-run/signature checks passed on Pi 3; HDMI playback and sustained memory/stability testing pending |
+| Under 768 MiB usable RAM or 32-bit OS | Setup stops | Unsupported |
 
 Lite mode limits Chromium renderer processes and disk cache, enables its low-end device mode, and starts with 30-second slides, simple cuts and automatic face scans off. It does not guarantee smooth video playback on older hardware. Face scanning requires additional free memory.
+
+Use a reliable power supply before testing the Pi 3. Undervoltage can cause throttling and freezes regardless of profile; use a powered hub for power-hungry USB drives.
 
 To force Lite **before a fresh installation**, replace the final `python3 install.py` in the command with `python3 install.py --mode lite`. Use `--mode standard` for the full defaults. Existing installations are protected from reinstallation.
 
 ## Updates
 
-**Maintenance → Updates** checks GitHub daily. Choose **Save and check now** for an immediate check, then **Download and verify**. Review the version, enter `UPDATE` and choose **Apply and restart**. Sign in again and check the installed version. For offline updates use the signed `.pvu` file from [Releases](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases). The clean installer ZIP is for a fresh Pi.
+**Maintenance → Updates** checks GitHub daily. Choose **Save and check now** for an immediate check, then **Download and verify**. Review the version, enter `UPDATE` and choose **Apply and restart**. Check the installed version after restart. For offline updates use the signed `.pvu` file from [Releases](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases). The clean installer ZIP is for a fresh Pi.
 
 ## Troubleshooting
 
@@ -106,6 +138,7 @@ Never upload a personal backup, token or signing key to GitHub.
 
 | Release | Changes |
 | --- | --- |
+| [v0.9.33.98](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.98) | Pi 3 / 1 GB profile, first-user account support and instructions for both standard and Pi 3 installations. |
 | [v0.9.33.72](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.72) | GitHub download progress, verification messages and nearby install controls. Full clean installer available. |
 | [v0.9.33.71](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.71) | First public signed update. Newly generated certificates use the Pi’s current network addresses. |
 

@@ -20,8 +20,10 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.96"
+VERSION = "0.9.33.98"
 ROOT = Path(__file__).parent
+LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
+BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
 MEDIA = ROOT / "media"
 DB = ROOT / "photoview.db"
 BACKUPS = ROOT / "backups"
@@ -29,7 +31,7 @@ PENDING = ROOT / "pending"
 CERTS = ROOT / "certs"
 TIME_REQUEST = ROOT / "time-request.json"
 TIME_RESULT = Path('/var/lib/photoview-time/result.json')
-app = FastAPI(title="PhotoView", version=VERSION)
+app = FastAPI(title="PhotoView", version=BUILD_VERSION)
 auth = HTTPBasic()
 SECTIONS = {"people":("People","Find photos by person."),"events":("Events","Birthdays, anniversaries and special events."),"preview":("Image Preview","Preview and playback."),"database":("Images","Browse folders and choose images."),"import":("Import","Upload media and import USB drives."),"accounts":("Accounts","Admin and view only users."),"playback":("Playback","Choose images, folders, order and timing."),"time":("Time","NTP and timezone settings."),"display":("Display & Sensors","Sleep schedule and sensor settings."),"email":("Email","Inbox and alert email settings."),"network":("Network","Pi network settings."),"security":("Security","HTTP/HTTPS and TLS settings."),"status":("System Status","Health, storage and service status.")}
 SECTIONS['email'] = ('Integration', 'Email inbox and WhatsApp group photo sharing.')
@@ -555,7 +557,7 @@ def navigation(title,user):
         label=SECTIONS[key][0]
         active=' class="active" aria-current="page"' if title==label else ''
         nav+=f'<a{active} href="/{key}"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{ICONS[key]}"/></svg>{escape(label)}</a>'
-    return nav+f'<span class="version">PhotoView v{VERSION}</span>'
+    return nav+f'<span class="version">PhotoView v{BUILD_VERSION}</span>'
 
 def sign_in_page(error=""):
     return HTMLResponse(f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · PhotoView</title>
@@ -738,6 +740,7 @@ BULK_MOVE_HTML=r'''<style>.media-grid .media-entry input.bulk-move-check{positio
 </script>'''
 
 def page(title,content,user):
+    if LOW_MEMORY:content='<p role="note">Pi 3 lightweight mode: photos display at up to 1280 × 720. Face scanning and HEIC/MOV conversion are disabled. Use JPEG photos and H.264 MP4 videos (720p recommended).</p>'+content
     if user.get('role')=='Admin':content+=AUTO_SAVE_SCRIPT+SETTINGS_AUTO_SAVE_SCRIPT
     username=user['username']
     email=user.get('email') or ''
@@ -2509,6 +2512,7 @@ def health_report(u=Depends(require_admin)):
     return PlainTextResponse((ROOT/'health.log').read_text(errors='replace')[-32000:],headers={'Cache-Control':'no-store'})
 
 def scan_command(base):
+    if LOW_MEMORY:raise HTTPException(503,"Face scanning is disabled in Pi 3 lightweight mode.")
     import sys
     cmd=[str(base/'venv/bin/python'),'-I']
     if sys.platform!='linux':return cmd
@@ -2850,6 +2854,7 @@ def learn_examples(ask,sources,generation):
     return examples
 
 def auto_face_batch():
+    if LOW_MEMORY:return
     if os.name=='posix' and Path('/proc/meminfo').exists() and memory_free()<1280:return
     import select
     with connect() as db:
@@ -2918,6 +2923,7 @@ def auto_face_batch():
         face_lock.release()
 
 def auto_face_loop():
+    if LOW_MEMORY:return
     while True:
         time.sleep(4)
         try:auto_face_batch()
@@ -4596,7 +4602,7 @@ for(const folder of document.querySelectorAll('.folder-drop')){
         level=row['value'] if row else 'INFO'
         options=''.join(f'<option value="{x}" {"selected" if x==level else ""}>{x}</option>' for x in ('INFO','DEBUG','TRACE'))
         usage=shutil.disk_usage(ROOT)
-        body='<h2>System health</h2><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:24px;flex-wrap:wrap"><div><p>Health, storage and service status.</p>'+f'<p>Disk free: {usage.free//(1024**3)} GB of {usage.total//(1024**3)} GB</p>'+'</div><div>'+f'<p>App version: {VERSION}</p><p>System service: <code>photoview.service</code></p><p>Media path: <code>{escape(str(MEDIA))}</code></p>'+'</div></div><h2>Activity log</h2><p>INFO records important changes. DEBUG also records web requests, response codes, and duration. TRACE adds each button press for every signed-in user. Passwords, request bodies, and form values are never recorded.</p><label>Log level <select id="loglevel">'+options+'</select></label> <button id="savelevel">Save level</button> <span id="levelresult"></span> <a href="/api/log-download">Download activity log (CSV)</a><h3>Recent activity</h3><label>Show <select id="activity-count"><option value="false">Latest 20</option><option value="true">All entries</option></select></label><div id="activitylog"></div><script>document.querySelector("#savelevel").onclick=async()=>{let r=await fetch("/api/log-level",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({level:document.querySelector("#loglevel").value})}),x=await r.json();document.querySelector("#levelresult").textContent=r.ok?"Saved: "+x.level+" logging is active.":(x.detail||"Could not save level")};async function loadActivity(){let all=document.querySelector("#activity-count").value==="true",r=await fetch("/api/activity/logs?all="+all),x=await r.json(),box=document.querySelector("#activitylog");box.replaceChildren();let t=document.createElement("table");for(let a of x){let tr=document.createElement("tr");for(let v of [a.at,a.actor,a.action,a.detail]){let td=document.createElement("td");td.textContent=v;tr.append(td)}t.append(tr)}box.append(t)}document.querySelector("#activity-count").onchange=loadActivity;loadActivity();setInterval(()=>{if(!document.hidden)loadActivity()},5000);</script>'
+        body='<h2>System health</h2><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:24px;flex-wrap:wrap"><div><p>Health, storage and service status.</p>'+f'<p>Disk free: {usage.free//(1024**3)} GB of {usage.total//(1024**3)} GB</p>'+'</div><div>'+f'<p>App version: {BUILD_VERSION}</p><p>System service: <code>photoview.service</code></p><p>Media path: <code>{escape(str(MEDIA))}</code></p>'+'</div></div><h2>Activity log</h2><p>INFO records important changes. DEBUG also records web requests, response codes, and duration. TRACE adds each button press for every signed-in user. Passwords, request bodies, and form values are never recorded.</p><label>Log level <select id="loglevel">'+options+'</select></label> <button id="savelevel">Save level</button> <span id="levelresult"></span> <a href="/api/log-download">Download activity log (CSV)</a><h3>Recent activity</h3><label>Show <select id="activity-count"><option value="false">Latest 20</option><option value="true">All entries</option></select></label><div id="activitylog"></div><script>document.querySelector("#savelevel").onclick=async()=>{let r=await fetch("/api/log-level",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({level:document.querySelector("#loglevel").value})}),x=await r.json();document.querySelector("#levelresult").textContent=r.ok?"Saved: "+x.level+" logging is active.":(x.detail||"Could not save level")};async function loadActivity(){let all=document.querySelector("#activity-count").value==="true",r=await fetch("/api/activity/logs?all="+all),x=await r.json(),box=document.querySelector("#activitylog");box.replaceChildren();let t=document.createElement("table");for(let a of x){let tr=document.createElement("tr");for(let v of [a.at,a.actor,a.action,a.detail]){let td=document.createElement("td");td.textContent=v;tr.append(td)}t.append(tr)}box.append(t)}document.querySelector("#activity-count").onchange=loadActivity;loadActivity();setInterval(()=>{if(!document.hidden)loadActivity()},5000);</script>'
         mail_state,mail_message=mailbox_status()
         body=body.replace('<p>Health, storage and service status.</p>','<p>Health, storage and service status.</p><p class="status-'+mail_state+'"><b>'+('✓ Email inbox connected' if mail_state=='ok' else '✕ Email inbox check failed' if mail_state=='error' else '○ Email inbox not checked')+'</b> · '+escape(mail_message)+'</p>')
     elif section=='playback' and u['role']!='Admin':
@@ -4916,9 +4922,9 @@ def database_media(path:str,u=Depends(current_user)):
     return FileResponse(target,media_type=mimetypes.guess_type(target.name)[0] or 'application/octet-stream',headers={'Cache-Control':'private, max-age=300','X-Content-Type-Options':'nosniff','Content-Disposition':'inline'})
 
 from functools import lru_cache
-thumbnail_slots=threading.BoundedSemaphore(2)
+thumbnail_slots=threading.BoundedSemaphore(1 if LOW_MEMORY else 2)
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=32 if LOW_MEMORY else 128)
 def grid_thumbnail(target,revision):
     from PIL import Image, ImageOps
     from io import BytesIO
@@ -4934,6 +4940,36 @@ def grid_thumbnail(target,revision):
             out=BytesIO()
             ImageOps.exif_transpose(image).convert('RGB').save(out,'JPEG',quality=83)
             return out.getvalue()
+
+def lightweight_photo(target):
+    """Bound browser decode memory; preserve the uploaded original."""
+    from PIL import Image, ImageOps
+    cache=ROOT/'display-cache'; cache.mkdir(exist_ok=True)
+    stamp=target.stat()
+    key=sha256(f'{target}:{stamp.st_mtime_ns}:{stamp.st_size}:720-v1'.encode()).hexdigest()
+    output=cache/(key+'.jpg')
+    with thumbnail_slots:
+        if not output.exists():
+            if target.suffix.lower() in ('.heic','.heif'):
+                raise HTTPException(415,'Use JPEG photos in Pi 3 mode.')
+            temporary=cache/(key+'-'+token_urlsafe(6)+'.tmp')
+            try:
+                with Image.open(target) as image:
+                    image.draft('RGB',(1280,720))
+                    if image.width*image.height>20_000_000:
+                        raise HTTPException(415,'Export this photo as a smaller JPEG for Pi 3 playback.')
+                    image.thumbnail((1280,720))
+                    image=ImageOps.exif_transpose(image)
+                    image.thumbnail((1280,720))
+                    image.convert('RGB').save(temporary,'JPEG',quality=85)
+                os.replace(temporary,output)
+                # Bound the derived cache on disk as photos change.
+                old=sorted(cache.glob('*.jpg'),key=lambda p:p.stat().st_mtime,reverse=True)
+                for stale in old[256:]:stale.unlink(missing_ok=True)
+            except (OSError,Image.DecompressionBombError):
+                raise HTTPException(415,'Unable to prepare this photo for Pi 3 playback.')
+            finally:temporary.unlink(missing_ok=True)
+    return FileResponse(output,media_type='image/jpeg',headers={'Cache-Control':'private, max-age=300'})
 
 @app.get('/api/database/thumbnail')
 def database_thumbnail(path:str,u=Depends(current_user)):
@@ -4957,6 +4993,7 @@ def database_preview(path:str,u=Depends(current_user)):
 
 def browser_media(target):
     if target.suffix.lower() in ('.heic','.heif'):
+        if LOW_MEMORY:raise HTTPException(415,'Please convert HEIC photos to JPEG before uploading in Pi 3 mode.')
         converter=shutil.which('heif-convert')
         if not converter: raise HTTPException(415,'HEIC preview needs heif-convert on this Pi')
         cache=ROOT/'preview-cache'; cache.mkdir(exist_ok=True)
@@ -5201,6 +5238,8 @@ def playback_file(path:str,u=Depends(current_user)):
     if not any(item['path']==path for item in items): raise HTTPException(404,'Media is not in the selected playback folders')
     target=(MEDIA/path).resolve()
     if not target.is_relative_to(MEDIA.resolve()) or not target.is_file(): raise HTTPException(404,'Media file not found')
+    if LOW_MEMORY and target.suffix.lower() != '.mp4':
+        return lightweight_photo(target)
     if target.suffix.lower() in ('.heic','.heif'):
         return browser_media(target)
     return FileResponse(target,media_type=mimetypes.guess_type(target.name)[0] or 'application/octet-stream',headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
@@ -5416,6 +5455,8 @@ def display_file(path:str):
     if not any(item['path']==path for item in items): raise HTTPException(404,'Media is not in the selected playback folders')
     target=(MEDIA/path).resolve()
     if not target.is_relative_to(MEDIA.resolve()) or not target.is_file(): raise HTTPException(404,'Media file not found')
+    if LOW_MEMORY and target.suffix.lower() != '.mp4':
+        return lightweight_photo(target)
     if target.suffix.lower() in ('.heic','.heif'):
         return browser_media(target)
     return FileResponse(target,media_type=mimetypes.guess_type(target.name)[0] or 'application/octet-stream',headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
@@ -5589,6 +5630,7 @@ async def receive_submission(req:Request):
     return {'id':ident,'state':'pending'}
 
 def convert_mov(stream,sender,name,actor,state=None):
+    if LOW_MEMORY:raise HTTPException(415,"Please convert MOV videos to H.264 MP4 before uploading in Pi 3 mode.")
     from tempfile import TemporaryDirectory
     with TemporaryDirectory(dir=PENDING) as tmp:
         source=Path(tmp)/'input.mov'

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """PhotoView clean installer for Raspberry Pi OS."""
 import argparse
+import getpass
 import hashlib
 import json
 import os
@@ -20,8 +21,12 @@ REPO = 'Wilhelm-Integration/PhotoView-Updates'
 def choose(model, ram, mode):
     if not model.startswith('Raspberry Pi '):
         raise SystemExit('Use a Raspberry Pi.')
+    if ram < 768:
+        raise SystemExit('At least 1 GB nominal RAM is required.')
     if ram < 1500:
-        raise SystemExit('At least 2 GB nominal RAM required for the HDMI browser.')
+        if mode not in ('auto','pi3'):
+            raise SystemExit('This Pi needs --mode pi3.')
+        return 'pi3'
     if mode != 'auto':
         return mode
     return 'standard' if model.startswith('Raspberry Pi 5 ') and ram >= 3500 else 'lite'
@@ -68,14 +73,32 @@ def fetch(folder):
     return folder/'setup'
 
 
-def configure(folder, mode):
-    if mode != 'lite':
+def configure(folder, mode, username=None):
+    if username is not None:
+        if not re.fullmatch(r'[a-z_][a-z0-9_-]*',username):raise SystemExit('Invalid Linux username.')
+        for path in (folder/'kit').rglob('*'):
+            if path.is_file() and path.suffix in ('.py','.sh','.service','.socket','.path','.conf','.txt'):
+                text=path.read_text()
+                text=text.replace('/home/raspberry','/home/'+username)
+                for prefix in ('User=','Group=','SocketGroup='):
+                    text=text.replace(prefix+'raspberry',prefix+username)
+                text=text.replace("pwd.getpwnam('raspberry')",f"pwd.getpwnam('{username}')").replace('$(id -un) == raspberry','$(id -un) == '+username)
+                path.write_text(text)
+    if mode=='pi3' and 'LOW_MEMORY =' not in (folder/'photoview.py').read_text():
+        raise SystemExit('This release predates Pi 3 support. Use the prepared Pi 3 installer.')
+    if mode not in ('lite','pi3'):
         return
     kiosk = folder/'kit/kiosk.conf'
     text = kiosk.read_text()
     if '--kiosk ' not in text:
         raise SystemExit('Unexpected HDMI configuration.')
-    kiosk.write_text(text.replace('--kiosk ', '--kiosk --renderer-process-limit=2 --disable-extensions --disk-cache-size=33554432 --enable-low-end-device-mode '))
+    flags='--renderer-process-limit=1 --disable-extensions --disk-cache-size=8388608 --media-cache-size=8388608 --enable-low-end-device-mode --disable-background-networking --disable-component-update --disable-sync --window-size=1280,720 ' if mode=='pi3' else '--renderer-process-limit=2 --disable-extensions --disk-cache-size=33554432 --enable-low-end-device-mode '
+    kiosk.write_text(text.replace('--kiosk ', '--kiosk '+flags))
+    if mode=='pi3':
+        first=folder/'kit/first_run.py'
+        first.write_text(first.read_text().replace('import photoview as p',"Path('.photoview-profile').write_text('pi3')\nimport photoview as p"))
+        service=folder/'kit/photoview.service'
+        service.write_text(service.read_text().replace('[Service]','[Service]\nEnvironment=PHOTOVIEW_PROFILE=pi3\nEnvironment=MALLOC_ARENA_MAX=2'))
     with (folder/'kit/first_run.py').open('a') as f:
         f.write('''
 # Lightweight defaults for new installations only
@@ -87,7 +110,7 @@ with p.connect() as db:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--mode', choices=['standard','lite','auto'], default='auto')
+    parser.add_argument('--mode', choices=['standard','lite','pi3','auto'], default='auto')
     parser.add_argument('--check', action='store_true', help='Show hardware and release without installing')
     args = parser.parse_args()
     model = Path('/proc/device-tree/model').read_text().strip('\0\n')
@@ -100,15 +123,15 @@ def main():
     if args.check:
         print('Newest clean installer:', latest()[0])
         return
-    if os.getuid() != 1000 or Path.home() != Path('/home/raspberry') or platform.system() != 'Linux':
-        raise SystemExit('Sign in as the first user raspberry and run without sudo.')
+    if os.getuid() != 1000 or Path.home() != Path('/home')/getpass.getuser() or platform.system() != 'Linux':
+        raise SystemExit('Sign in as the first Linux user (UID 1000) and run without sudo.')
     if Path.home().joinpath('photoview').exists() or Path('/etc/systemd/system/photoview.service').exists():
         raise SystemExit('PhotoView already exists. Use Maintenance for updates.')
     if shutil.disk_usage(Path.home()).free < 4*1024**3:
         raise SystemExit('Free at least 4 GiB first.')
     with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
         folder = fetch(Path(tmp))
-        configure(folder, mode)
+        configure(folder, mode, getpass.getuser())
         subprocess.run(['bash','kit/install.sh'], cwd=folder, check=True)
     print('Save the temporary password above, then run sudo reboot.')
 
