@@ -1,5 +1,10 @@
 # Changes
 
+## 0.9.33.111
+
+- Added a separate Seasonal events tab with multi-day inclusive schedules, photos/videos/folders, per-event Mix or Take over, yearly repeat and overlap priorities. Existing occasions remain separate.
+- Runtime playback uses scheduled collections without overwriting normal settings; deduplicates mixed media, returns to normal afterward, follows file renames/moves and logs seasonal mode changes. Empty events fall back safely; seasonal takeovers suppress normal birthday/anniversary greetings. Admin-only editing is enforced on the server.
+
 ## 0.9.33.110
 
 - Regular accounts can choose passwords of at least six characters; Admin retains twelve. Added My account, role-specific first-login forms and forced password change on promotion to Admin.
