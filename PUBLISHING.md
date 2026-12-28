@@ -38,7 +38,10 @@ to the change. The script refuses unexpected staged files and divergent remote
 history. If a push fails after committing, inspect the repository and retry the
 push after resolving access or remote changes; do not force-push.
 
-Publishing source does not produce a signed `.pvu` update or replace an existing
-release. Installable releases require the original PhotoView signing key and a
-tested package that includes the sharing module. Never put the signing key in
-this repository or replace device verification keys merely to publish an update.
+Publishing source does not itself produce a signed `.pvu` update or replace an
+existing release. Version 0.9.33.95 uses the explicitly rotated 2026-12 signing
+key and embeds the sharing module for the established update format. Fresh
+installers include its public key; older devices need the documented one-time
+public-key migration before verifying the new release. See
+[release migration instructions](release-tools/README.md). Never put the private
+signing key in this repository or disable verification to install an update.

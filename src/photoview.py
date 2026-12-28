@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.94"
+VERSION = "0.9.33.95"
 ROOT = Path(__file__).parent
 MEDIA = ROOT / "media"
 DB = ROOT / "photoview.db"

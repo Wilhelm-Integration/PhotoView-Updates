@@ -12,7 +12,9 @@ EXPORT = WORK/'exports'
 LOCK = threading.Lock()
 STATE = {}
 RESERVE = 256*1024**2
-SIGNER='release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFcor8ZzMlYIw9RGGKP3uKMSBYDqYkD4ea+FAU7MogGs'
+SIGNER='release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFcor8ZzMlYIw9RGGKP3uKMSBYDqYkD4ea+FAU7MogGs\nrelease ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7/YEbiUsz86wWklYDQT6VZkhDajreIf4jc/uu0Fzrg'
+RELEASE_KEYS=WORK/'trusted-release-keys.json'
+KEY_LOCK=threading.Lock()
 FILES={'photoview.py','maintenance.py'}
 PACK={'release.json','release.json.sig'}|FILES
 DATA=('photoview.db','media','pending','music','mailbox.key')
@@ -30,13 +32,44 @@ def number(v):
     check(isinstance(v,str) and re.fullmatch(r'[0-9]+(?:[.][0-9]+){2,4}',v),'Invalid release version.')
     return tuple(map(int,v.split('.')))
 
+def canonical_release_key(value):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    check(isinstance(value,str) and len(value)<=600 and '\n' not in value.strip() and 'PRIVATE' not in value,'Enter one public ssh-ed25519 key, never a private key.')
+    try:
+        key=serialization.load_ssh_public_key(value.strip().encode())
+        check(isinstance(key,Ed25519PublicKey),'Only Ed25519 public release keys are supported.')
+        return key.public_bytes(serialization.Encoding.OpenSSH,serialization.PublicFormat.OpenSSH).decode()
+    except (ValueError,TypeError):raise ValueError('Enter a valid public ssh-ed25519 key, never a private key.')
+
+def release_key_fingerprint(value):
+    import base64
+    blob=base64.b64decode(value.split()[1],validate=True)
+    return 'SHA256:'+base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip('=')
+
+def custom_release_keys():
+    if not RELEASE_KEYS.exists():return []
+    check(not RELEASE_KEYS.is_symlink() and RELEASE_KEYS.stat().st_size<16384,'Invalid trusted-key settings.')
+    keys=json.loads(RELEASE_KEYS.read_text())
+    check(isinstance(keys,list) and len(keys)<=10,'Invalid trusted-key settings.')
+    return [canonical_release_key(key) for key in keys]
+
+def release_key_list():
+    builtins=[canonical_release_key(' '.join(line.split()[1:3])) for line in SIGNER.splitlines() if line.strip()]
+    result=[dict(public_key=key,fingerprint=release_key_fingerprint(key),builtin=True) for key in builtins]
+    result.extend(dict(public_key=key,fingerprint=release_key_fingerprint(key),builtin=False) for key in custom_release_keys() if key not in builtins)
+    return result
+
+def trusted_release_signers():
+    return ''.join('release '+key['public_key']+'\n' for key in release_key_list())
+
 def verify_release(package):
     with zipfile.ZipFile(package) as z:
         check(len(z.infolist())==4 and set(z.namelist())==PACK and sum(i.file_size for i in z.infolist())<24*1024**2,'Invalid update contents.')
         raw=z.read('release.json')
         with tempfile.TemporaryDirectory(dir=WORK) as tmp:
             keys=Path(tmp)/'trusted'
-            keys.write_text(SIGNER+chr(10))
+            keys.write_text(trusted_release_signers())
             sig=Path(tmp)/'signature'
             sig.write_bytes(z.read('release.json.sig'))
             p=subprocess.run(['ssh-keygen','-Y','verify','-f',str(keys),'-I','release','-n','photoview','-s',str(sig)],input=raw,capture_output=True,timeout=10)
@@ -273,6 +306,35 @@ def register(app,admin,roots,version):
     def guard(req:Request,u=Depends(admin)):
         if u.get('must_change') or req.headers.get('x-photoview')!='maintenance':raise HTTPException(403,'Admin session required.')
         return u['username']
+
+    @app.get('/api/maintenance/release-keys')
+    def release_keys(user=Depends(guard)):
+        return release_key_list()
+
+    @app.post('/api/maintenance/release-keys')
+    def add_release_key(data:dict,user=Depends(guard)):
+        try:
+            key=canonical_release_key(data.get('public_key'))
+            with KEY_LOCK,LOCK:
+                if STATE.get('busy') or STATE.get('job') or STATE.get('upload') or rec.JOB.exists() or rec.ACTIVE.exists():raise HTTPException(409,'Finish the current maintenance task before changing signing keys.')
+                if any(row['public_key']==key for row in release_key_list()):raise HTTPException(409,'This public key is already trusted.')
+                keys=custom_release_keys()
+                check(len(keys)<10,'At most ten additional release keys can be trusted.')
+                rec.write(RELEASE_KEYS,keys+[key]);os.chmod(RELEASE_KEYS,0o600)
+            return release_key_list()
+        except (ValueError,TypeError) as exc:raise HTTPException(400,str(exc))
+
+    @app.post('/api/maintenance/release-keys/remove')
+    def remove_release_key(data:dict,user=Depends(guard)):
+        with KEY_LOCK,LOCK:
+            if STATE.get('busy') or STATE.get('job') or STATE.get('upload') or rec.JOB.exists() or rec.ACTIVE.exists():raise HTTPException(409,'Finish the current maintenance task before changing signing keys.')
+            fingerprint=str(data.get('fingerprint',''))
+            if any(row['builtin'] and row['fingerprint']==fingerprint for row in release_key_list()):raise HTTPException(400,'Built-in release keys are retained for signed update and backup compatibility.')
+            keys=custom_release_keys()
+            remaining=[key for key in keys if release_key_fingerprint(key)!=fingerprint]
+            if len(remaining)==len(keys):raise HTTPException(404,'Additional key not found.')
+            rec.write(RELEASE_KEYS,remaining);os.chmod(RELEASE_KEYS,0o600)
+        return release_key_list()
 
     @app.get('/api/maintenance/github')
     def github(user=Depends(guard)):
@@ -572,4 +634,22 @@ for(const action of ['apply','cancel'])el(action).onclick=async()=>{
  }catch(e){fail(e)}
 };
 show(location.hash==='#backup'?'backup':'update');status().catch(fail);
-})();</script>""".replace('VERSION_NUMBER',version).replace('FREE_SPACE',f'{shutil.disk_usage(ROOT).free/1024**3:.1f}')
+})();</script>""".replace('VERSION_NUMBER',version).replace('FREE_SPACE',f'{shutil.disk_usage(ROOT).free/1024**3:.1f}')+RELEASE_KEYS_PANEL
+
+RELEASE_KEYS_PANEL=r'''<section id="release-key-panel" class="settings-card"><h2>Release signing keys</h2>
+<p>PhotoView verifies every installer update against a trusted public key. Private signing keys stay with the release maintainer; never enter or upload one here.</p>
+<div id="release-key-list"></div><label for="release-key-input">Additional public verification key</label><br>
+<textarea id="release-key-input" rows="3" style="width:100%;max-width:48rem" placeholder="ssh-ed25519 AAAA…" spellcheck="false" autocomplete="off"></textarea>
+<p>Only add a public key from your trusted PhotoView maintainer. Compare its fingerprint with the maintainer’s published fingerprint before trusting it.</p>
+<button type="button" id="release-key-inspect">Check public key</button><p id="release-key-preview" role="status"></p>
+<button type="button" id="release-key-add" hidden>Trust this public key</button><p id="release-key-result" role="status"></p>
+<small>Additional keys apply to this Pi. Built-in keys are retained for existing signed updates and backups. Signature verification stays enabled.</small>
+</section><script>(()=>{
+const list=document.getElementById('release-key-list'),input=document.getElementById('release-key-input'),inspect=document.getElementById('release-key-inspect'),add=document.getElementById('release-key-add'),preview=document.getElementById('release-key-preview'),message=document.getElementById('release-key-result');let checked='';
+async function request(path='',body){const r=await fetch('/api/maintenance/release-keys'+path,{method:body?'POST':'GET',headers:{'X-PhotoView':'maintenance',...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});const x=await r.json();if(!r.ok)throw Error(x.detail||'Could not update trusted keys');return x}
+function render(keys){list.replaceChildren();for(const key of keys){const row=document.createElement('p'),label=document.createElement('strong'),code=document.createElement('code');label.textContent=key.builtin?'Built-in key · ':'Additional key · ';code.textContent=key.fingerprint;code.style.overflowWrap='anywhere';row.append(label,code);if(!key.builtin){const remove=document.createElement('button');remove.type='button';remove.textContent='Remove';remove.style.marginLeft='10px';remove.onclick=async()=>{if(!confirm('Stop trusting this additional key? Updates signed only by it will be rejected.'))return;remove.disabled=true;try{render(await request('/remove',{fingerprint:key.fingerprint}));message.textContent='Additional public key removed.'}catch(e){message.textContent=e.message;remove.disabled=false}};row.append(remove)}list.append(row)}}
+input.oninput=()=>{checked='';add.hidden=true;preview.textContent=''};
+inspect.onclick=async()=>{checked='';add.hidden=true;try{const value=input.value.trim(),parts=value.split(/\s+/);if(parts[0]!=='ssh-ed25519'||parts.length<2||value.includes('PRIVATE')||/[\r\n]/.test(value))throw Error('Enter one public ssh-ed25519 key, never a private key.');const blob=Uint8Array.from(atob(parts[1]),c=>c.charCodeAt(0));if(blob.length!==51)throw Error('Invalid Ed25519 public key.');const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',blob));const fp='SHA256:'+btoa(String.fromCharCode(...digest)).replace(/=+$/,'');preview.textContent='Fingerprint: '+fp+' — compare this with the maintainer’s published fingerprint.';checked=parts.slice(0,2).join(' ');add.hidden=false}catch(e){preview.textContent=e.message}};
+add.onclick=async()=>{if(!checked)return;if(!confirm('Trust this public key for PhotoView updates? Only continue if its fingerprint matches your maintainer’s key.'))return;add.disabled=true;try{render(await request('',{public_key:checked}));input.value='';input.oninput();message.textContent='Public verification key trusted. Future updates signed by it can be verified.'}catch(e){message.textContent=e.message}finally{add.disabled=false}};
+request().then(render).catch(e=>message.textContent=e.message);
+})();</script>'''

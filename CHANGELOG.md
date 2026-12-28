@@ -1,5 +1,26 @@
 # Changes
 
+## 0.9.33.95
+
+- Published a signed clean installer and a signed update, with sharing support
+  embedded to preserve the established two-file update format.
+- Rotated to a new Ed25519 release-signing key. Fresh installers trust it;
+  older installations require the documented one-time public-key migration.
+  The previous public key is retained for existing releases and backups.
+- Added Maintenance → Release signing keys: administrators can inspect public
+  key fingerprints and trust or remove additional Ed25519 public keys. Private
+  keys are rejected, built-in keys are retained, and active/staged maintenance
+  blocks key changes.
+- Fixed Linux line endings in installer scripts, preserved hidden-cursor
+  defaults and enabled the application's managed restart hooks in the kit.
+- Validated signatures, rejection of tampered files/signatures, public-key
+  management, additive/idempotent migration and automatic updates in 18 tests.
+  The clean installer passed a first-run check on Pi hardware with bundled
+  dependencies, a fresh admin, empty media and a verified release. The current
+  development Pi was upgraded through the signed package and recovery hooks.
+- See [upgrade and key-rotation instructions](release-tools/README.md) before
+  applying this update to an older installation.
+
 ## 0.9.33.94
 
 - Added an Email Read me guide covering mailbox setup, Gmail app passwords,

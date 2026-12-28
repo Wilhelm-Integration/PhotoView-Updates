@@ -1,12 +1,12 @@
-# PhotoView 0.9.33.94 application source
+# PhotoView 0.9.33.95 application source
 
 This is the application source currently deployed and health-checked on the
-development Pi. It is not a fresh Pi installer or a signed maintenance update.
-Keep the existing installation steps in the repository root for fresh devices.
+development Pi. Use the signed installer or update under Releases for other
+devices, following the installation steps in the repository root.
 
 Files:
 
-- `photoview.py`: application and web pages, version 0.9.33.94.
+- `photoview.py`: application and web pages, version 0.9.33.95.
 - `group_sharing.py`: Integration tabs, guest upload links, photo sharing and
   the Email/WhatsApp Read me guides. This module must accompany the application.
 - `maintenance.py`: maintenance and automatic update support.
@@ -24,9 +24,11 @@ reachable. Public tunnelling is not enabled. Guest uploads always await approval
 The connection shares an upload link through WhatsApp; it does not automatically
 read WhatsApp conversations or send messages in the background.
 
-Release maintainers: the established signed update format contains only
-`photoview.py` and `maintenance.py`. Do not publish these files as a drop-in
-two-file signed update without also packaging `group_sharing.py` through a
-compatible, tested release process. Use the original signing key for update
-assets so installed devices continue to verify them. No private keys, accounts,
-settings databases or personal media are included in this source snapshot.
+The signed update format still contains only `photoview.py` and `maintenance.py`.
+The release builder embeds the sharing module to keep that format compatible.
+The development source here retains it as a separate module. Release signing
+now uses the 2026-12 key; only its public key is published. Older installations
+need the [one-time migration](../release-tools/README.md) before their first
+new-key update. Maintenance then provides controls for future additional
+public verification keys. No private keys, accounts, settings databases or
+personal media are included here.

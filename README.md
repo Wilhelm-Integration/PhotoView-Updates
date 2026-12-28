@@ -1,13 +1,18 @@
 # PhotoView
 
-## Latest application source: 0.9.33.94
+## Latest installer and update: 0.9.33.95
 
-The [current application source](src/README.md) includes separate Email and
-WhatsApp Integration tabs with setup guides, approval-only group upload links,
-photo sharing, and Explorer-style folders on Images and USB Import.
-See the [latest change notes](CHANGELOG.md). This source snapshot is separate
-from the signed installer/update assets under Releases; publishing the source
-does not change which signed update existing devices download.
+Download the clean installer or signed `.pvu` update from
+[Releases](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/latest).
+**Existing installations need a one-time public signing-key migration before
+their first 0.9.33.95 update.** Follow the [migration guide](release-tools/README.md).
+Fresh installers already include the new public key.
+
+This version adds **Maintenance → Release signing keys** for future public-key
+changes. It also includes separate Email and WhatsApp Integration tabs with
+setup guides, approval-only group upload links, photo sharing and Explorer-style
+folders on Images and USB Import. See the [change notes](CHANGELOG.md) and
+[application source](src/README.md).
 
 Turn a Raspberry Pi and an HDMI screen into a family photo frame. Manage photos, videos, music, birthdays and people from a browser on your home network.
 
