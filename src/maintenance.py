@@ -398,6 +398,16 @@ def register(app,admin,roots,version,audit_event=None):
 
 
 
+    @app.post('/api/maintenance/github/interval')
+    def github_interval(data:dict,user=Depends(guard)):
+        interval=data.get('interval')
+        if type(interval) is not int or interval not in GH_INTERVALS:raise HTTPException(400,'Choose a supported update-check interval.')
+        with GH_LOCK:
+            state=gh_state()
+            state['interval']=interval
+            rec.write(GH_FILE,state)
+            return github(user)
+
     def exports():
         return {p.name:p for p in EXPORT.iterdir() if p.is_file() and p.suffix in ('.zip','.pvb') and not p.is_symlink()}
 
@@ -535,8 +545,9 @@ def panel(version):
 <article id="m-task-panel" role="tabpanel" aria-labelledby="m-tab-update"><div id="m-update"><h3>GitHub updates</h3>
 <label>Public GitHub repository <input id="m-repo" placeholder="owner/repository" style="width:min(100%,26rem)"></label>
 <p><label><input type="checkbox" id="m-auto" checked> Check automatically for stable releases</label></p>
-<label>Check for updates every <select id="m-interval"><option value="1800">30 minutes</option><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400" selected>1 day</option><option value="604800">1 week</option></select></label>
-<p><small>Save and check now applies this schedule and checks immediately. Scheduled checks run while PhotoView is running.</small></p>
+<label>Check for updates every <select id="m-interval" disabled><option value="1800">30 minutes</option><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400" selected>1 day</option><option value="604800">1 week</option></select></label>
+<p><small id="m-interval-status" role="status">Interval changes save automatically.</small></p>
+<p><small>Save and check now checks immediately. Scheduled checks run while PhotoView is running.</small></p>
 <p><label><input type="checkbox" id="m-install"> Automatically install verified updates</label></p>
 <button id="m-check" class="quiet">Save and check now</button>
 <p id="m-ghstate" role="status"></p>
@@ -583,22 +594,34 @@ function show(page){
 }
 async function api(path,data){
  const headers={'X-PhotoView':'maintenance'};
- const opts={headers,cache:'no-store',signal:AbortSignal.timeout(45000)};
+ const opts={headers,cache:'no-store',signal:AbortSignal.timeout(45000),keepalive:path==='github/interval'};
  if(data!==undefined){opts.method='POST';if(data instanceof Blob)opts.body=data;else{headers['Content-Type']='application/json';opts.body=JSON.stringify(data)}}
  const r=await fetch('/api/maintenance/'+path,opts);
  if(r.status===401){location.href='/account/login';throw Error('Sign in again.')}
  const result=await r.json();if(!r.ok)throw Error(result.detail||'Request failed');return result;
 }
-let release='';
-function renderGit(s){
- el('repo').value=s.repo;el('auto').checked=s.auto;el('install').checked=!!s.install;el('interval').value=String(s.interval||86400);el('interval').disabled=!s.auto;
+let release='',savedInterval=86400;
+function renderGitSchedule(s){
+ savedInterval=s.interval||86400;el('interval').value=String(savedInterval);el('interval').disabled=!s.auto;
  el('ghstate').textContent=[s.message,s.latest?'v'+s.latest:'',s.checked?'Last checked '+new Date(s.checked*1000).toLocaleString():'',s.auto&&s.checked?'Next automatic check around '+new Date((s.checked+(s.interval||86400))*1000).toLocaleString():''].filter(Boolean).join(' · ');
+}
+function renderGit(s){
+ el('repo').value=s.repo;el('auto').checked=s.auto;el('install').checked=!!s.install;renderGitSchedule(s);
  release=s.available?s.repo+'@'+s.latest:'';
  el('get').hidden=!release;
  if(!working&&!staged)el('get').textContent=s.install?'Download and install':'Download and verify';
 }
 api('github').then(renderGit).catch(fail);
-for(const key of ['repo','auto','install','interval'])el(key).oninput=()=>{el('interval').disabled=!el('auto').checked;el('get').hidden=true;el('ghstate').textContent='Save to apply changes.'};
+for(const key of ['repo','auto','install'])el(key).oninput=()=>{el('interval').disabled=!el('auto').checked;el('get').hidden=true;el('ghstate').textContent='Save to apply changes.'};
+el('interval').onchange=async()=>{
+ const interval=Number(el('interval').value);
+ el('repo').disabled=el('auto').disabled=el('install').disabled=el('interval').disabled=el('check').disabled=true;el('interval-status').textContent='Saving interval…';
+ try{
+  const s=await api('github/interval',{interval});
+  renderGitSchedule(s);el('interval-status').textContent='Interval saved automatically.';
+ }catch(e){el('interval').value=String(savedInterval);el('interval-status').textContent='Could not save interval: '+e.message+' Your previous interval is still selected.'}
+ finally{el('repo').disabled=el('auto').disabled=el('install').disabled=el('check').disabled=false;el('interval').disabled=!el('auto').checked}
+};
 el('check').onclick=async()=>{
  el('check').disabled=el('repo').disabled=el('auto').disabled=el('install').disabled=el('interval').disabled=true;
  el('get').hidden=true;el('ghstate').textContent='Checking…';el('error').textContent='';

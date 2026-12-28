@@ -1,5 +1,9 @@
 # Changes
 
+## 0.9.33.108
+
+- Update-check interval dropdown saves immediately, retains its choice after page navigation, and shows saving/saved/error feedback. Failed saves restore the previous value. Saving only the interval preserves other settings and last-check time, and does not contact GitHub.
+
 ## 0.9.33.107
 
 - Added saved GitHub check intervals: 30 minutes, 1 hour, 6 hours, 1 day and 1 week, plus the next scheduled check time. Existing installations keep the daily default.
