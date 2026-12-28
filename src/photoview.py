@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.99"
+VERSION = "0.9.33.100"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -561,7 +561,7 @@ def navigation(title,user):
 
 def sign_in_page(error=""):
     return HTMLResponse(f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · PhotoView</title>
-<style>body{{background:#10141d;color:#edf2f8;font:16px system-ui;display:grid;place-items:center;min-height:95vh}}form{{background:#191f2b;padding:30px;border-radius:16px;width:min(320px,75vw)}}input,button{{display:block;width:100%;box-sizing:border-box;padding:12px;margin:7px 0 18px;background:#10141d;color:white;border:1px solid #53667a;border-radius:8px;font:inherit}}button{{background:#315f98;cursor:pointer}}small{{color:#91ceff}}{THEME_CSS}</style>{THEME_SCRIPT}<body class="signin"><form method="post" action="/account/login" autocomplete="on">{BRAND}<h1>Sign in</h1><p role="alert">{error}</p><label>Username<input required id="login-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false"></label><label>Password<input required type="password" name="password" autocomplete="current-password" id="login-password"></label>
+<style>body{{background:#10141d;color:#edf2f8;font:16px system-ui;display:grid;place-items:center;min-height:95vh}}form{{background:#191f2b;padding:30px;border-radius:16px;width:min(320px,75vw)}}input,button{{display:block;width:100%;box-sizing:border-box;padding:12px;margin:7px 0 18px;background:#10141d;color:white;border:1px solid #53667a;border-radius:8px;font:inherit}}button{{background:#315f98;cursor:pointer}}small{{color:#91ceff}}{THEME_CSS}</style>{THEME_SCRIPT}<body class="signin"><form method="post" action="/account/login" autocomplete="on">{BRAND}<h1>Sign in</h1><p id="signin-version">PhotoView v{escape(BUILD_VERSION)}</p><p role="alert">{error}</p><label>Username<input required id="login-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false"></label><label>Password<input required type="password" name="password" autocomplete="current-password" id="login-password"></label>
 <label style="display:flex;align-items:center;gap:9px;cursor:pointer;margin:0 0 18px"><input type="checkbox" id="show-password" aria-controls="login-password" autocomplete="off" style="width:18px;height:18px;margin:0;padding:0;cursor:pointer;accent-color:var(--accent)">Show password</label>
 <button>Sign in</button></form>
 <script>
@@ -616,6 +616,8 @@ def current_user(request:Request,c: HTTPBasicCredentials=Depends(auth)):
         if 'text/html' in request.headers.get('accept',''):
             raise HTTPException(303,headers={'Location':'/account/login'})
         raise HTTPException(401,'Please sign in')
+    if dict(user).get('must_change') and getattr(request.url,'path','').startswith('/api/') and request.url.path!='/api/password':
+        raise HTTPException(403,'Change your temporary password before using PhotoView.')
     request.state.photo_user=user['username']
     return dict(user)
 def require_admin(u=Depends(current_user)):
@@ -3860,7 +3862,7 @@ def section(section:str,u=Depends(current_user)):
         title='Change password'
         username=escape(u['username'],quote=True)
         body=f'''<h2>Set a password for {username}</h2>
-<p>Use at least 12 characters. You can reuse your temporary password. After saving, sign in again with the password you saved.</p>
+<p>Choose a password with at least 12 characters. The initial admin password must be replaced. After saving, sign in again with the password you saved.</p>
 <form id="change-password" method="post">
 <input type="text" name="username" autocomplete="username" value="{username}" readonly hidden>
 <label>New password<br><input id="pw" type="password" autocomplete="new-password" required minlength="12" style="width:320px"></label>

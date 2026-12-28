@@ -1,5 +1,11 @@
 # Changes
 
+## 0.9.33.100
+
+- Sign-in page displays the installed build version for standard and light profiles.
+- Fresh installations use admin / admin and require a password of at least 12 characters at first sign-in. Application APIs are blocked until the initial password is replaced. Updates preserve existing passwords.
+- Show password remains on sign-in and password-change screens.
+
 ## 0.9.33.99
 
 - Added Show password to the first-login password screen in standard and light profiles. Passwords start hidden and hide again on save or when returning to the page.
