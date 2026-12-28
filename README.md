@@ -42,20 +42,18 @@ Connect HDMI and boot. Sign in at the Pi with a keyboard or open a terminal on y
 
 ## 2. Install PhotoView
 
-Run these commands **in the Pi terminal or PuTTY**, signed in as your first Linux user (`pi` or `raspberry`), without `sudo`. It downloads the [installer](install.py) and runs it. Only proceed if you trust this repository. The setup uses administrator privileges to install packages and configure services.
+**Fresh installations only:** choose one command below and paste it into **PuTTY or the Pi terminal**, signed in as your first Linux user (`pi` or `raspberry`), without `sudo`. Each command downloads the [installer](install.py) and installs the latest stable release for the selected profile. Existing installations should use **Maintenance → Updates**. Only proceed if you trust this repository. The setup uses administrator privileges to install packages and configure services.
 
 ### Standard 0.9.33.102 — Pi 5 with 4 GB or more
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/install.py -o install.py
-python3 install.py --mode standard
+curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/install.py -o install.py && python3 install.py --mode standard
 ```
 
 ### Lightweight 0.9.33.102-light — Pi 3 with 1 GB RAM
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/install.py -o install.py
-python3 install.py --mode pi3
+curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/install.py -o install.py && python3 install.py --mode pi3
 ```
 
 Pi 3 mode displays photo copies at up to **1280 × 720**, preserves originals,
@@ -79,7 +77,13 @@ The installer displays the Pi model, memory and chosen mode. It downloads the ne
 
 1. Enter your **Pi password** if prompted. Nothing appears while typing.
 2. Keep the terminal open. Note the certificate fingerprint. New installations use username **admin** and password **admin**; you must replace that password at first sign-in.
-3. When installation finishes successfully, run `sudo reboot`.
+3. When installation finishes successfully, reboot the Pi:
+
+```bash
+sudo reboot
+```
+
+After reboot, open `https://` followed by the Pi’s IP address. On a new installation, sign in with **admin / admin** and choose a new password when prompted. Daily checking and automatic installation of verified updates are enabled by default in both profiles.
 
 ## 3. Sign in and add photos
 
@@ -105,7 +109,7 @@ Lite mode limits Chromium renderer processes and disk cache, enables its low-end
 
 Use a reliable power supply before testing the Pi 3. Undervoltage can cause throttling and freezes regardless of profile; use a powered hub for power-hungry USB drives.
 
-To force Lite **before a fresh installation**, replace the final `python3 install.py` in the command with `python3 install.py --mode lite`. Use `--mode standard` for the full defaults. Existing installations are protected from reinstallation.
+For supported 2 GB devices, replace `--mode standard` with `--mode lite` in the standard installation command above. Use `--mode standard` for the full defaults. Existing installations are protected from reinstallation.
 
 ## Updates
 
