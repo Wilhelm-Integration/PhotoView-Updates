@@ -1,5 +1,10 @@
 # Changes
 
+## 0.9.33.112
+
+- Automatic HDMI video recovery in both profiles: skip after 30 seconds without playback progress, including startup hangs. Healthy videos retain their full duration; files remain in the library.
+- Recovery attempts are logged as video_stalled_skipped in system activity and rotating playback logs. Stale playback callbacks cannot skip the next item; photos, greetings and existing decoder-error handling retain their timing.
+
 ## 0.9.33.111
 
 - Added a separate Seasonal events tab with multi-day inclusive schedules, photos/videos/folders, per-event Mix or Take over, yearly repeat and overlap priorities. Existing occasions remain separate.

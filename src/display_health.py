@@ -88,8 +88,8 @@ def layout_matches(outputs, enabled, size):
 
 
 class DisplayDiagnostics:
-    EVENTS={'player_started','media_started','media_ended','media_error','video_play_rejected','video_waiting','video_stalled','video_resumed','browser_error','browser_unhandled_rejection','player_page_hidden','player_page_visible','playlist_error','playlist_recovered'}
-    FAULTS={'media_error','video_play_rejected','video_stalled','browser_error','browser_unhandled_rejection','playlist_error'}
+    EVENTS={'player_started','media_started','media_ended','media_error','video_play_rejected','video_waiting','video_stalled','video_stalled_skipped','video_resumed','browser_error','browser_unhandled_rejection','player_page_hidden','player_page_visible','playlist_error','playlist_recovered'}
+    FAULTS={'media_error','video_play_rejected','video_stalled','video_stalled_skipped','browser_error','browser_unhandled_rejection','playlist_error'}
 
     def __init__(self, ns):
         self.ns=ns;self.root=ns['ROOT'];self.lock=threading.Lock();self.started=time.monotonic()

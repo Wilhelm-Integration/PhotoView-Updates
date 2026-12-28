@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.111"
+VERSION = "0.9.33.112"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -4961,7 +4961,31 @@ setInterval(()=>{
  fallbackName=fallback[noticeIndex++%fallback.length];
  showReminder();setTimeout(showReminder,12010);
 },15000);
+// Watch currentTime rather than browser waiting events: a decoder can hang silently.
+function createVideoRecovery(now,onSkip,timeout=30000){
+ let current=null;
+ return {
+  start(path){const token={path,position:0,advanced:now()};current=token;return token},
+  stop(){current=null},
+  isCurrent(token){return current===token},
+  tick(video){
+   const token=current;if(!token)return;
+   const position=Number(video.currentTime),time=now();
+   if(Number.isFinite(position)&&Math.abs(position-token.position)>.1){token.position=position;token.advanced=time}
+   if(video.ended)return;
+   if(time-token.advanced<timeout)return;
+   current=null;onSkip(token.path,position,video.readyState);
+  }
+ }
+}
+const videoRecovery=createVideoRecovery(()=>performance.now(),(path,position,ready)=>{
+ diagEvent('video_stalled_skipped','No video progress for 30 seconds; skipping · position='+position+' · ready='+ready,path);
+ message.textContent='Video stopped responding. Skipping…';message.style.display='block';
+ next();
+});
+setInterval(()=>videoRecovery.tick(movie),1000);
 function next(){
+ videoRecovery.stop();
  if(visible&&visible.kind!=='video')diagEvent('media_ended','Advancing from '+visible.kind,visible.path||'');
  if(timer){clearTimeout(timer);timer=null}
  if(birthday){
@@ -4977,7 +5001,7 @@ function next(){
   at=slot;
  }
  window.celebrate(null);
- if(!items.length){message.textContent='No approved media in selected Playback folders';message.style.display='block';return}if(!birthday)at=cfg.shuffle&&!cfg.order_seed&&items.length>1?Math.floor(Math.random()*items.length):(at+1)%items.length;let item=items[at],url='/api/display/media?path='+encodeURIComponent(item.path);message.style.display='none';if(timer){clearTimeout(timer);timer=null}movie.onplaying=null;movie.onerror=null;movie.onended=null;blocked=item.kind==='video'&&!cfg.video_muted;syncSong();if(item.kind==='video'){imgs.forEach(x=>x.style.opacity='0');movie.style.display='block';movie.muted=cfg.video_muted;movie.onplaying=()=>{movie.onplaying=null;present(item)};movie.src=url;movie.load();movie.play().catch(e=>{diagEvent('video_play_rejected',e.name+': '+e.message,item.path);message.textContent='Waiting for video playback…';message.style.display='block'});movie.onended=next;movie.onerror=()=>{movie.onerror=null;message.textContent='Cannot play this video. Skipping…';message.style.display='block';timer=setTimeout(next,2500)};return}movie.pause();movie.removeAttribute('src');movie.load();movie.style.display='none';let incoming=imgs[layer],outgoing=imgs[1-layer];incoming.onload=()=>{if(items[at]!==item||(birthday&&birthday.order[step]<0))return;present({...item,effect:window.changePhoto(incoming,outgoing,cfg.transition)});layer=1-layer};incoming.src=url;if(cfg.interval)timer=setTimeout(next,Math.max(3,Number(cfg.interval)||15)*1000)}async function start(){try{let r=await fetch('/api/display/items'),x=await r.json();if(!r.ok)throw Error(x.detail||'Unable to load playback settings');diagEvent('playlist_recovered','Playback settings loaded');playerBoot=x.boot;items=x.items;listId=x.playlist;cfg=x.settings;updateClock();birthday=x.birthday;updateReminder(x.reminder,x.reminderPhotos);next();setMusic(x.music)}catch(e){diagEvent('playlist_error',e.message);message.textContent=e.message;message.style.display='block';setTimeout(start,10000)}}start();setInterval(async()=>{
+ if(!items.length){message.textContent='No approved media in selected Playback folders';message.style.display='block';return}if(!birthday)at=cfg.shuffle&&!cfg.order_seed&&items.length>1?Math.floor(Math.random()*items.length):(at+1)%items.length;let item=items[at],url='/api/display/media?path='+encodeURIComponent(item.path);message.style.display='none';if(timer){clearTimeout(timer);timer=null}movie.onplaying=null;movie.onerror=null;movie.onended=null;blocked=item.kind==='video'&&!cfg.video_muted;syncSong();if(item.kind==='video'){imgs.forEach(x=>x.style.opacity='0');movie.style.display='block';movie.muted=cfg.video_muted;const attempt=videoRecovery.start(item.path);movie.onplaying=()=>{if(!videoRecovery.isCurrent(attempt))return;movie.onplaying=null;present(item)};movie.src=url;movie.load();movie.play().catch(e=>{if(!videoRecovery.isCurrent(attempt))return;diagEvent('video_play_rejected',e.name+': '+e.message,item.path);message.textContent='Waiting for video playback…';message.style.display='block'});movie.onended=()=>{if(videoRecovery.isCurrent(attempt))next()};movie.onerror=()=>{if(!videoRecovery.isCurrent(attempt))return;videoRecovery.stop();movie.onerror=null;message.textContent='Cannot play this video. Skipping…';message.style.display='block';timer=setTimeout(next,2500)};return}movie.pause();movie.removeAttribute('src');movie.load();movie.style.display='none';let incoming=imgs[layer],outgoing=imgs[1-layer];incoming.onload=()=>{if(items[at]!==item||(birthday&&birthday.order[step]<0))return;present({...item,effect:window.changePhoto(incoming,outgoing,cfg.transition)});layer=1-layer};incoming.src=url;if(cfg.interval)timer=setTimeout(next,Math.max(3,Number(cfg.interval)||15)*1000)}async function start(){try{let r=await fetch('/api/display/items'),x=await r.json();if(!r.ok)throw Error(x.detail||'Unable to load playback settings');diagEvent('playlist_recovered','Playback settings loaded');playerBoot=x.boot;items=x.items;listId=x.playlist;cfg=x.settings;updateClock();birthday=x.birthday;updateReminder(x.reminder,x.reminderPhotos);next();setMusic(x.music)}catch(e){diagEvent('playlist_error',e.message);message.textContent=e.message;message.style.display='block';setTimeout(start,10000)}}start();setInterval(async()=>{
  if(!cfg)return;
  try{
   const r=await fetch('/api/display/items',{cache:'no-store'});
