@@ -514,7 +514,7 @@ def panel(version):
 #maint .file a{flex:1;overflow-wrap:anywhere}#maint p{line-height:1.5}
 </style>
 <div id="maint"><small>Installed vVERSION_NUMBER · FREE_SPACE GB free on the Pi</small> <a href="/api/maintenance/health" target="_blank" rel="noopener">View health log</a>
-<nav role="tablist" aria-label="Maintenance tasks"><button type="button" role="tab" id="m-tab-update" data-page="update" aria-controls="m-task-panel" aria-selected="true" tabindex="0">Updates</button><button type="button" role="tab" id="m-tab-backup" data-page="backup" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Full backup</button><button type="button" role="tab" id="m-tab-restore" data-page="restore" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Restore</button><button type="button" role="tab" id="m-tab-clean" data-page="clean" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Clean install</button></nav>
+<nav role="tablist" aria-label="Maintenance tasks"><button type="button" role="tab" id="m-tab-update" data-page="update" aria-controls="m-task-panel" aria-selected="true" tabindex="0">Updates</button><button type="button" role="tab" id="m-tab-backup" data-page="backup" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Full backup</button><button type="button" role="tab" id="m-tab-restore" data-page="restore" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Restore</button><button type="button" role="tab" id="m-tab-clean" data-page="clean" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Clean install</button><button type="button" role="tab" id="m-tab-keys" data-page="keys" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Signing keys</button></nav>
 <article id="m-task-panel" role="tabpanel" aria-labelledby="m-tab-update"><div id="m-update"><h3>GitHub updates</h3>
 <label>Public GitHub repository <input id="m-repo" placeholder="owner/repository" style="width:min(100%,26rem)"></label>
 <p><label><input type="checkbox" id="m-auto" checked> Check daily for stable releases</label></p>
@@ -527,6 +527,7 @@ def panel(version):
 <div id="m-backup" hidden><h3>Full encrypted backup</h3><p>Includes the app release, accounts, settings, photos, videos, pending uploads, music, people, events, logs and mailbox credentials. Keep your password safe. It cannot be recovered.</p><p>Download the backup and a clean installer for recovery on a replacement Pi. Device settings such as Wi-Fi, OS and TLS certificates stay on the device.</p></div>
 <div id="m-clean" hidden><h3>Set up another Raspberry Pi</h3><p>Creates a separate installer ZIP for a matching Raspberry Pi OS setup. Includes the application, Python packages and face models. No accounts, photos, personal settings or passwords are copied.</p><p>Follow START HERE.txt on the new Pi. Setup creates one admin with a temporary password. This Pi is unchanged.</p></div>
 <div id="m-restore" hidden><h3>Restore a full backup</h3><p>Use a trusted .pvb backup. Restoring replaces this library, accounts and settings. Download a current backup first. You will sign in with an account from the backup. Newer installed software is retained.</p></div>
+<div id="m-keys" hidden>RELEASE_KEYS_CONTENT</div>
 <div id="m-source"><label>USB file <select id="m-usb"><option value="">Choose a file on this computer</option></select></label><button class="quiet" id="m-scan">Scan USB</button> <small id="m-found"></small>
 <p>Put the file at the top level of a FAT or exFAT drive, or choose it below.</p><input type="file" id="m-file"></div>
 <div id="m-secret" hidden><label>Backup password <input type="password" autocomplete="new-password" id="m-pass" placeholder="12 or more characters"></label>
@@ -537,7 +538,7 @@ def panel(version):
 <p><button id="m-run">Verify update</button></p></article>
 <div id="m-feedback"><progress id="m-progress" aria-label="Update progress" style="width:100%;accent-color:var(--accent)" max="100" hidden></progress><p id="m-note" role="status"></p><p id="m-error" role="alert" class="status-error"></p>
 <article id="m-review" hidden><h3 id="m-title"></h3><p id="m-warning"></p><label id="m-label"></label><input id="m-confirm" autocomplete="off"> <button id="m-apply">Apply and restart</button> <button class="quiet" id="m-cancel">Cancel</button></article></div><div id="m-home"></div>
-<h3>Downloads on this Pi</h3><small>Save a copy off the Pi. Removing a download here does not affect your library.</small><div id="m-files"></div></div>
+<div id="m-downloads"><h3>Downloads on this Pi</h3><small>Save a copy off the Pi. Removing a download here does not affect your library.</small><div id="m-files"></div></div></div>
 <script>(()=>{
 const el=id=>document.getElementById('m-'+id),buttons=[...document.querySelectorAll('#maint [data-page]')];
 let mode='',token='',timer,working=false,staged=false,restarting=false;
@@ -558,7 +559,8 @@ function show(page){
  el('source').hidden=!['update','restore'].includes(page);el('file').accept=page==='update'?'.pvu':'.pvb';
  el('file').value=el('pass').value=el('pass2').value=el('error').textContent='';
  el('usb').replaceChildren(new Option('Choose a file on this computer',''));el('file').disabled=false;el('found').textContent='';
- el('run').textContent=names[page];
+ el('run').textContent=names[page]||'';el('run').hidden=page==='keys';
+ el('feedback').hidden=el('downloads').hidden=page==='keys';
 }
 async function api(path,data){
  const headers={'X-PhotoView':'maintenance'};
@@ -667,7 +669,7 @@ for(const action of ['apply','cancel'])el(action).onclick=async()=>{
  }catch(e){fail(e)}
 };
 show(location.hash==='#backup'?'backup':'update');status().catch(fail);
-})();</script>""".replace('VERSION_NUMBER',version).replace('FREE_SPACE',f'{shutil.disk_usage(ROOT).free/1024**3:.1f}')+RELEASE_KEYS_PANEL
+})();</script>""".replace('VERSION_NUMBER',version).replace('FREE_SPACE',f'{shutil.disk_usage(ROOT).free/1024**3:.1f}').replace('RELEASE_KEYS_CONTENT',RELEASE_KEYS_PANEL)
 
 RELEASE_KEYS_PANEL=r'''<section id="release-key-panel" class="settings-card"><h2>Release signing keys</h2>
 <button id="release-keys-readme" type="button" aria-haspopup="dialog" aria-controls="release-keys-guide">Read me</button>

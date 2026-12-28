@@ -1,5 +1,9 @@
 # Changes
 
+## 0.9.33.106
+
+- Moved Release signing keys, public-key controls and the Read me guide into a dedicated Signing keys tab alongside the existing Maintenance tabs. Update and backup controls stay within their respective tabs.
+
 ## 0.9.33.105
 
 - Verified GitHub downloads now honour saved automatic-install settings, including downloads initiated from Maintenance. Only matching newer verified GitHub jobs are automatically applied; local/USB updates and restores keep confirmation.
