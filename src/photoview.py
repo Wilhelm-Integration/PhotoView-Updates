@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.103"
+VERSION = "0.9.33.104"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -1071,6 +1071,8 @@ def playback_state():
     if row:
         try: default.update(json.loads(row['value']))
         except Exception: pass
+    default.setdefault('clock_background',True)
+    default.setdefault('show_time',default.get('clock_format','off') in ('12','24'))
     default.setdefault('show_day',default.get('show_date') is True)
     folders=[p.name for p in sorted((p for p in MEDIA.iterdir() if p.is_dir() and not p.is_symlink()),key=album_sorter())]
     available=folders
@@ -4627,7 +4629,7 @@ for(const folder of document.querySelectorAll('.folder-drop')){
         def size_options(key):
             return ''.join(f'<option value="{size}" {"selected" if config.get(key,"medium")==size else ""}>{label}</option>' for size,label in [('small','Small'),('medium','Medium'),('large','Large'),('xl','Extra large')])
         order_options=''.join(f'<option value="{key}" {"selected" if key==current_order(config) else ""}>{label}</option>' for key,label in ORDER_OPTIONS.items())
-        clock_options=''.join(f'<option value="{key}" {"selected" if config.get("clock_format")==key else ""}>{label}</option>' for key,label in [('off','Off'),('12','12-hour (7:05 PM)'),('24','24-hour (19:05)')])
+        clock_options=''.join(f'<option value="{key}" {"selected" if config.get("clock_format")==key or config.get("clock_format","off")=="off" and key=="24" else ""}>{label}</option>' for key,label in [('12','12-hour (7:05 PM)'),('24','24-hour (19:05)')])
         corners=''.join(f'<label><input type="radio" name="clock-corner" value="{key}" {"checked" if config.get("clock_corner","top-right")==key else ""}>{label}</label>' for key,label in CLOCK_CORNERS.items())
         effects=''.join(f'<option value="{x}" {"selected" if config["transition"]==x else ""}>{label}</option>' for x,label in TRANSITIONS)
         body='''<style>
@@ -4667,8 +4669,10 @@ for(const folder of document.querySelectorAll('.folder-drop')){
 <div class="time-grid"><div><div class="play-row">
 <label>Time format<select id="hdmi-clock">{clock_options}</select></label>
 <label>Time size<select id="clock-size">{size_options('clock_size')}</select></label></div>
-<div class="play-row"><div class="date-options"><label><input type="checkbox" id="show-day" {"checked" if config.get("show_day",config.get("show_date")) else ""}> Show day</label>
-<label><input type="checkbox" id="show-date" {"checked" if config.get("show_date") else ""}> Show date</label></div>
+<div class="play-row"><div class="date-options"><label><input type="checkbox" id="show-time" {"checked" if config.get("show_time",config.get("clock_format") in ("12","24")) else ""}> Show time</label>
+<label><input type="checkbox" id="show-day" {"checked" if config.get("show_day",config.get("show_date")) else ""}> Show day</label>
+<label><input type="checkbox" id="show-date" {"checked" if config.get("show_date") else ""}> Show date</label>
+<label><input type="checkbox" id="clock-background" {"checked" if config.get("clock_background",True) else ""}> Show time/date background</label></div>
 <label>Date size<select id="date-size">{size_options('date_size')}</select></label></div></div>
 <fieldset><legend>Screen corner</legend><div class="corners">{corners}</div></fieldset></div>
 <small>Day and date appear below the time. Each option can be shown independently.</small></div></div>'''
@@ -4676,10 +4680,11 @@ for(const folder of document.querySelectorAll('.folder-drop')){
 (()=>{
  const field=id=>document.getElementById(id);
  function syncSizes(){
-  field('clock-size').disabled=field('hdmi-clock').value==='off';
+  field('clock-size').disabled=!field('show-time').checked;
+  field('hdmi-clock').disabled=!field('show-time').checked;
   field('date-size').disabled=!field('show-date').checked&&!field('show-day').checked
  }
- for(const id of ['hdmi-clock','show-day','show-date'])field(id).onchange=syncSizes;
+ for(const id of ['show-time','hdmi-clock','show-day','show-date'])field(id).onchange=syncSizes;
  syncSizes()
 })();
 </script>'''
@@ -4791,10 +4796,13 @@ function clockDateText(config,now){
  return date?(day?dateFormat:dateOnlyFormat).format(now):day?dayOnlyFormat.format(now):'';
 }
 function updateClock(){
- const format=cfg?.clock_format;
+ const format=cfg?.show_time===false?'off':cfg?.clock_format;
  clockBadge.hidden=format!=='12'&&format!=='24';
  dateLine.hidden=!(cfg?.show_day??cfg?.show_date)&&!cfg?.show_date;
  clockPanel.hidden=clockBadge.hidden&&dateLine.hidden;
+ const boxed=cfg?.clock_background!==false;
+ clockPanel.style.background=boxed?'#080f19bf':'transparent';
+ clockPanel.style.textShadow=boxed?'none':'0 1px 4px #000,0 0 2px #000';
  const corner=clockPanel.hidden?'top-right':(cfg.clock_corner||'top-right');
  if(clockPanel.dataset.corner!==corner){
   clockPanel.dataset.corner=corner;
@@ -5356,7 +5364,7 @@ PLAYBACK_AUTOSAVE_HTML=AUTO_SAVE_SCRIPT+r'''<p><span id="playback-result" role="
   controls:[...root.querySelectorAll('input,select')],status,retry:get('playback-retry'),
   read:()=>({folders:[...root.querySelectorAll('.play-folder:checked')].map(x=>x.value),order:get('slide-order').value,
    show_year:get('show-year').checked,clock_corner:root.querySelector('input[name=clock-corner]:checked').value,
-   clock_format:get('hdmi-clock').value,clock_size:get('clock-size').value,date_size:get('date-size').value,
+   clock_background:get('clock-background').checked,show_time:get('show-time').checked,clock_format:get('hdmi-clock').value,clock_size:get('clock-size').value,date_size:get('date-size').value,
    show_day:get('show-day').checked,show_date:get('show-date').checked,interval:Number(get('interval').value),transition:get('transition').value,
    video_muted:get('video-muted').checked}),
   write:async value=>{
@@ -5538,6 +5546,9 @@ async def save_playback_settings(req:Request,u=Depends(require_admin)):
     corner=data.get('clock_corner',old_config.get('clock_corner','top-right'))
     if not isinstance(corner,str) or corner not in CLOCK_CORNERS:raise HTTPException(400,'Choose a screen corner.')
     config['clock_corner']=corner
+    config['clock_background']=data.get('clock_background',old_config.get('clock_background',True)) is True
+    config['show_time']=data.get('show_time',clock in ('12','24') if 'clock_format' in data else old_config.get('show_time',old_config.get('clock_format','off') in ('12','24'))) is True
+    if clock=='off':config['show_time']=False
     config['clock_format']=clock
     config['show_day']=data.get('show_day',old_config.get('show_day',old_config.get('show_date',False))) is True
     config['show_date']=data.get('show_date',old_config.get('show_date',False)) is True

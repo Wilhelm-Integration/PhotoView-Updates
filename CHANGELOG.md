@@ -1,5 +1,12 @@
 # Changes
 
+## 0.9.33.104
+
+- Added Show time/date background: switch the HDMI clock panel between its existing box and transparent text with a light shadow.
+
+- Added independent Show time, Show day and Show date checkboxes. Time on/off is separate from the 12/24-hour dropdown. Hidden time keeps the selected format, and its format/size controls disable until time is enabled.
+- Preserved legacy clock visibility and existing settings; playback changes continue to save automatically.
+
 ## 0.9.33.103
 
 - Network reports missing Wi-Fi hardware, disabled radio and hardware block separately; added a confirmed on/off control that only changes Wi-Fi, plus adapter-aware scanning. New installers include the updated restricted service; older Pis need the documented one-time service setup.
