@@ -1,4 +1,4 @@
-# PhotoView 0.9.33.114 application source
+# PhotoView 0.9.33.115 application source
 
 This source adds the Pi 3 low-memory profile. Clean setup and signature checks passed on the Pi 3; HDMI playback and sustained stability are pending. Use the signed installer or update under Releases for other
 devices, following the installation steps in the repository root.
@@ -9,9 +9,11 @@ New installers use software video decoding. Existing signed updates provide a lo
 
 New regular accounts start with temporary password `photos` and first-sign-in password change. Administrator creation and resets remain generated. The Accounts row follows Username, Role, Alerts, Status and Email, with actions beneath.
 
+Playback has Settings and Music tabs, quiet idle save labels and a bottom lightweight-mode note. Automatic saving and permissions are preserved.
+
 Files:
 
-- `photoview.py`: application and web pages, version 0.9.33.114.
+- `photoview.py`: application and web pages, version 0.9.33.115.
 - `group_sharing.py`: Integration tabs, guest upload links, photo sharing and
   the Email/WhatsApp Read me guides. This module must accompany the application.
 - `photoview-wifi.py`: restricted Wi-Fi control service for hardware/radio status, on/off, scanning and joining networks; see the root README for older-install setup.

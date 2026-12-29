@@ -1,5 +1,10 @@
 # Changes
 
+## 0.9.33.115
+
+- Playback now has Settings and Music tabs styled like Events, with keyboard navigation and deep links. Tab switching keeps controls and pending automatic saves intact.
+- Removed idle Changes save automatically labels from Playback and Music while retaining saving/error/retry feedback. Moved the lightweight-mode note below Playback tab content. Existing role restrictions are unchanged.
+
 ## 0.9.33.114
 
 - New Photo manager and View only accounts use photos as the temporary password and retain the first-sign-in password-change requirement. Admin creation and resets keep generated passwords; existing accounts are unchanged.

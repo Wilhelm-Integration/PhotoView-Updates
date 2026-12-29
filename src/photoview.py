@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.114"
+VERSION = "0.9.33.115"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -792,8 +792,39 @@ BULK_MOVE_HTML=r'''<style>.media-grid .media-entry input.bulk-move-check{positio
 })();
 </script>'''
 
+def playback_tabs(settings,music):
+    return r'''<style>
+.playback-tabs{display:flex;flex-wrap:wrap;gap:6px;border-bottom:1px solid var(--line);margin-bottom:20px}
+.playback-tabs button{border-radius:10px 10px 0 0;margin-bottom:-1px;border:1px solid var(--line)}
+.playback-tabs [aria-selected=false]{background:var(--field);color:var(--text)}
+#playback-settings[hidden],#playback-music[hidden]{display:none!important}
+#playback-feedback:has(#playback-result:empty){display:none}
+</style><div id="playback-page"><div class="playback-tabs" role="tablist" aria-label="Playback">
+<button type="button" role="tab" id="playback-tab-settings" aria-selected="true" aria-controls="playback-settings">Settings</button>
+<button type="button" role="tab" id="playback-tab-music" aria-selected="false" aria-controls="playback-music" tabindex="-1">Music</button>
+</div><div id="playback-settings" role="tabpanel" aria-labelledby="playback-tab-settings">'''+settings+r'''</div>
+<div id="playback-music" role="tabpanel" aria-labelledby="playback-tab-music" hidden>'''+music+r'''</div></div><script>
+(()=>{
+ const names=['settings','music'];
+ function show(name){
+  for(const value of names){const selected=value===name,button=document.getElementById('playback-tab-'+value);button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;document.getElementById('playback-'+value).hidden=!selected}
+  history.replaceState(null,'','#'+name);
+ }
+ for(const [index,name] of names.entries()){
+  const button=document.getElementById('playback-tab-'+name);
+  button.onclick=()=>show(name);
+  button.onkeydown=event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){event.preventDefault();const next=event.key==='Home'?0:event.key==='End'?1:1-index;show(names[next]);document.getElementById('playback-tab-'+names[next]).focus()}};
+ }
+ const fromHash=()=>show(location.hash==='#music'?'music':'settings');
+ window.addEventListener('hashchange',fromHash);fromHash();
+})();
+</script>'''
+
+
 def page(title,content,user):
-    if LOW_MEMORY:content='<p role="note">Pi 3 lightweight mode: photos display at up to 1280 × 720. Face scanning and HEIC/MOV conversion are disabled. Use JPEG photos and H.264 MP4 videos (720p recommended).</p>'+content
+    if LOW_MEMORY:
+        note='<p id="profile-mode-note" role="note">Pi 3 lightweight mode: photos display at up to 1280 × 720. Face scanning and HEIC/MOV conversion are disabled. Use JPEG photos and H.264 MP4 videos (720p recommended).</p>'
+        content=content+note if title=='Playback' else note+content
     if can_manage_media(user):content+=AUTO_SAVE_SCRIPT+SETTINGS_AUTO_SAVE_SCRIPT
     username=user['username']
     email=user.get('email') or ''
@@ -4698,7 +4729,8 @@ for(const folder of document.querySelectorAll('.folder-drop')){
         body=body.replace('<p>Health, storage and service status.</p>','<p>Health, storage and service status.</p><p class="status-'+mail_state+'"><b>'+('✓ Email inbox connected' if mail_state=='ok' else '✕ Email inbox check failed' if mail_state=='error' else '○ Email inbox not checked')+'</b> · '+escape(mail_message)+'</p>')
     elif section=='playback' and not can_manage_media(u):
         config,_,items=playback_items()
-        body='<h2>Playback settings</h2><p>Read-only settings for the local slideshow.</p><p>Selected folders: '+escape(', '.join('(Root)' if x=='__root__' else x for x in config['folders']) or 'None')+'</p><p>Order: '+('Shuffle' if config['shuffle'] else 'In order')+' · Slide duration: '+str(config['interval'])+' seconds · Transition: '+escape(config['transition'])+'</p><p>'+str(len(items))+' playable items. Admin users can change these settings.</p>'
+        body='<h2>Playback settings</h2><p>Read-only settings for the local slideshow.</p><p>Selected folders: '+escape(', '.join('(Root)' if x=='__root__' else x for x in config['folders']) or 'None')+'</p><p>Order: '+('Shuffle' if config['shuffle'] else 'In order')+' · Slide duration: '+str(config['interval'])+' seconds · Transition: '+escape(config['transition'])+'</p><p>'+str(len(items))+' playable items. Photo managers and administrators can change these settings.</p>'
+        body=playback_tabs(body,'<h2>Background music</h2><p>Photo managers and administrators manage background music.</p>')
     elif section=='playback' and can_manage_media(u):
         config,available,_=playback_items()
         folder_rows=''.join('<label style="display:inline-flex;align-items:center;gap:8px;margin:6px 14px 6px 0"><input class="play-folder" type="checkbox" value="'+escape(name,quote=True)+'" '+('checked' if name in config['folders'] else '')+'>'+escape('(Root)' if name=='__root__' else name)+'</label>' for name in available) or '<p>No media folders are available. Approve or upload images in Images first.</p>'
@@ -4765,7 +4797,7 @@ for(const folder of document.querySelectorAll('.folder-drop')){
 })();
 </script>'''
         body+=PLAYBACK_AUTOSAVE_HTML
-        body+=music_panel()
+        body=playback_tabs(body,music_panel())
     elif section=='preview':
         config,_,_=playback_items()
         metadata_labels={'all':'All available metadata','filename':'File name','capture':'Capture date','dimensions':'Dimensions','camera':'Camera','lens':'Lens','exposure':'Exposure details','gps':'GPS location','file_size':'File size','duration':'Video duration','video_codec':'Video codec','frame_rate':'Frame rate'}
@@ -5473,7 +5505,7 @@ SETTINGS_AUTO_SAVE_SCRIPT=r'''<script>
 })();
 
 </script>'''
-PLAYBACK_AUTOSAVE_HTML=AUTO_SAVE_SCRIPT+r'''<p><span id="playback-result" role="status">Changes save automatically.</span> <button type="button" id="playback-retry" hidden>Retry saving</button></p><p>Image Preview uses these saved folder, order, duration and transition settings. MP4 videos play to the end before the next item.</p><script>
+PLAYBACK_AUTOSAVE_HTML=AUTO_SAVE_SCRIPT+r'''<p id="playback-feedback"><span id="playback-result" role="status"></span> <button type="button" id="playback-retry" hidden>Retry saving</button></p><p>Image Preview uses these saved folder, order, duration and transition settings. MP4 videos play to the end before the next item.</p><script>
 (()=>{
  const root=document.getElementById('play-options'),get=id=>document.getElementById(id);
  const status=get('playback-result');root.querySelector('h2').after(status.parentElement);
@@ -5500,7 +5532,7 @@ def music_panel():
 <label><input type="checkbox" id="music-on" {'checked' if cfg['enabled'] else ''}> Play music</label>
 <label ><input type="checkbox" id="music-shuffle" {'checked' if cfg['shuffle'] else ''}> Shuffle songs</label>
 <p><label>Volume <input type="range" min="0" max="100" value="{cfg['volume']}" id="music-volume"> <output id="music-level">{cfg['volume']}%</output></label>
-<span id="music-save-status" role="status">Changes save automatically.</span> <button type="button" id="music-retry" hidden>Retry saving music</button></p>
+<span id="music-save-status" role="status"></span> <button type="button" id="music-retry" hidden>Retry saving music</button></p>
 <label>Add MP3 files (25 MB each) <input style="max-width:100%" type="file" accept=".mp3,audio/mpeg" multiple id="music-files"></label>
 <p id="music-status" role="status"></p><ol id="music-list"></ol>""" + """<script>
 (()=>{
