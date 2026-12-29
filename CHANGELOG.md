@@ -1,5 +1,9 @@
 # Changes
 
+## 0.9.33.118
+
+- At startup the HDMI display waits for an Ethernet or Wi-Fi IPv4 address, then shows the IP address, hostname and installed version for 15 seconds. Both addresses appear if both are ready. The card works with photos, videos, YouTube, live streams and empty playlists.
+
 ## 0.9.33.117
 
 - Online video now sits between Upload and Logs in Import. Playback retains Settings and Music. Old Playback bookmarks redirect to the new tab. Images keeps the shared library, including saved links, event assignments and slideshow selections.

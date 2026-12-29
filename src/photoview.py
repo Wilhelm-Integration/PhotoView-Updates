@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.117"
+VERSION = "0.9.33.118"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -4871,10 +4871,27 @@ def live_playlist_id(items,config):
     return ident
 
 
+@app.get('/api/display/startup')
+def display_startup(request:Request):
+    import socket
+    if request.client.host not in ('127.0.0.1','::1'):
+        raise HTTPException(403)
+    addresses={}
+    for name,values in interface_ips().items():
+        for value in values.split(', '):
+            try:ip=ipaddress.IPv4Address(value)
+            except ValueError:continue
+            if not (ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast):
+                addresses[name]=str(ip)
+                break
+    try:boot=sha256(Path('/proc/sys/kernel/random/boot_id').read_bytes()).hexdigest()[:16]
+    except OSError:boot=PLAYER_BOOT
+    return dict(boot=boot,hostname=socket.gethostname(),version=BUILD_VERSION,addresses=addresses)
+
+
 @app.get('/api/display/player',response_class=HTMLResponse)
 def display_player():
-    addresses=interface_ips()
-    return HTMLResponse('''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PhotoView display</title><style>*{box-sizing:border-box;cursor:none!important}html,body{margin:0;width:100%;height:100%;background:#000;color:#fff;overflow:hidden;font:16px system-ui}.stage{width:100vw;height:100vh;display:grid;place-items:center;position:relative}.stage img,.stage video{width:100%;height:100%;object-fit:contain;position:absolute;inset:0}.stage img{opacity:0;transition:opacity .8s}.message{position:relative;padding:18px;background:#111c;border-radius:12px}</style></head><body><div id="clock-panel" hidden style="position:fixed;right:3vw;top:4vh;z-index:19;background:#080f19bf;color:white;padding:.18em .52em;border-radius:.3em;font:600 clamp(18px,2.6vw,68px)/1.3 system-ui;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right"><time id="clock-badge" hidden></time><div id="date-line" hidden style="font-weight:500"></div></div><div id="year-badge" hidden style="position:fixed;right:3vw;bottom:4vh;z-index:12;background:#080f19bf;color:white;padding:.18em .52em;border-radius:.3em;font:600 clamp(22px,3vw,72px)/1.3 system-ui"></div><aside id="startup-ip"  hidden style="position:fixed;z-index:20;top:4vh;left:3vw;background:#08111de6;border:1px solid #ffffff30;border-radius:16px;padding:1em 1.25em;color:#fff;font:500 clamp(16px,1.6vw,44px)/1.6 system-ui;box-shadow:0 8px 32px #0005"><b style="color:#81e6d5">PhotoView</b><div><span style="display:inline-block;width:5em">eth0</span>'''+escape(addresses['eth0'])+'''</div><div><span style="display:inline-block;width:5em">wlan0</span>'''+escape(addresses['wlan0'])+'''</div></aside>''' + PHOTO_EFFECTS + BIRTHDAY_VIEW + '''<main class="stage"><img id="first" alt=""><img id="second" alt=""><video id="movie" playsinline></video><div id="message" class="message">Waiting for PhotoView media…</div></main><script>(()=>{let items=[],normalItems=[],cfg={},at=-1,layer=0,timer=null;const imgs=[document.querySelector('#first'),document.querySelector('#second')],movie=document.querySelector('#movie'),message=document.querySelector('#message');const song=new Audio();
+    return HTMLResponse('''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PhotoView display</title><style>*{box-sizing:border-box;cursor:none!important}html,body{margin:0;width:100%;height:100%;background:#000;color:#fff;overflow:hidden;font:16px system-ui}.stage{width:100vw;height:100vh;display:grid;place-items:center;position:relative}.stage img,.stage video{width:100%;height:100%;object-fit:contain;position:absolute;inset:0}.stage img{opacity:0;transition:opacity .8s}.message{position:relative;padding:18px;background:#111c;border-radius:12px}</style></head><body><div id="clock-panel" hidden style="position:fixed;right:3vw;top:4vh;z-index:19;background:#080f19bf;color:white;padding:.18em .52em;border-radius:.3em;font:600 clamp(18px,2.6vw,68px)/1.3 system-ui;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right"><time id="clock-badge" hidden></time><div id="date-line" hidden style="font-weight:500"></div></div><div id="year-badge" hidden style="position:fixed;right:3vw;bottom:4vh;z-index:12;background:#080f19bf;color:white;padding:.18em .52em;border-radius:.3em;font:600 clamp(22px,3vw,72px)/1.3 system-ui"></div><aside id="startup-ip" hidden style="position:fixed;z-index:200;top:4vh;left:3vw;max-width:92vw;overflow-wrap:anywhere;background:#08111df2;border:1px solid #ffffff30;border-radius:16px;padding:1em 1.25em;color:#fff;font:500 clamp(16px,1.6vw,44px)/1.6 system-ui;box-shadow:0 8px 32px #0005;pointer-events:none"><b id="startup-build" style="color:#81e6d5"></b><div id="startup-host"></div><div id="startup-addresses"></div></aside>''' + PHOTO_EFFECTS + BIRTHDAY_VIEW + '''<main class="stage"><img id="first" alt=""><img id="second" alt=""><video id="movie" playsinline></video><div id="message" class="message">Waiting for PhotoView media…</div></main><script>(()=>{let items=[],normalItems=[],cfg={},at=-1,layer=0,timer=null;const imgs=[document.querySelector('#first'),document.querySelector('#second')],movie=document.querySelector('#movie'),message=document.querySelector('#message');const song=new Audio();
 ''' + DISPLAY_DIAGNOSTICS_JS + '''
 let music={},remaining=[],current='',signature='',blocked=false,retrySong;
 function syncSong(){
@@ -4916,8 +4933,34 @@ function report(){
  const position=visible?.kind==='video'?movie.currentTime:null;
  fetch('/api/display/now',{method:'POST',headers:{'Content-Type':'application/json','X-PhotoView-Player':'1'},body:JSON.stringify({online:visible?.kind==="youtube"?onlineVideo.snapshot():null,path:visible?.path,effect:visible?.effect,slide:session+serial,position,year:visible?.year,birthday:visible?.birthday,playlist:listId,health:displayHealthSnapshot()})}).catch(()=>{});
 }
-let firstPhoto=true,ipTimer;
-try{firstPhoto=!sessionStorage.getItem('ip-shown')}catch{}
+// Start independently of the slideshow, including an empty playlist.
+(async function startupAddress(){
+ const card=document.getElementById('startup-ip');
+ let data;
+ try{
+  const response=await fetch('/api/display/startup',{cache:'no-store',signal:AbortSignal.timeout(5000)});
+  if(response.ok)data=await response.json();
+ }catch{}
+ if(!data||!Object.keys(data.addresses).length){setTimeout(startupAddress,2000);return}
+ const key='photoview-startup-'+data.boot;
+ let until=0;
+ try{until=Number(sessionStorage.getItem(key))}catch{}
+ if(!until){
+  until=Date.now()+15000;
+  try{sessionStorage.setItem(key,String(until))}catch{}
+ }
+ if(until<=Date.now())return;
+ document.getElementById('startup-build').textContent='PhotoView v'+data.version;
+ document.getElementById('startup-host').textContent='Hostname: '+data.hostname;
+ const lines=document.getElementById('startup-addresses');
+ for(const [name,address] of Object.entries(data.addresses)){
+  const line=document.createElement('div');
+  line.textContent=(name==='eth0'?'Ethernet':'Wi-Fi')+' · '+address;
+  lines.append(line);
+ }
+ card.hidden=false;
+ setTimeout(()=>card.hidden=true,Math.min(15000,until-Date.now()));
+})();
 const clockBadge=document.getElementById('clock-badge');
 const clockPanel=document.getElementById('clock-panel'),dateLine=document.getElementById('date-line');
 const dateFormat=new Intl.DateTimeFormat('en-AU',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
@@ -4967,11 +5010,6 @@ function showYear(item){
 function present(item){
  diagEvent('media_started',item.kind==='video'?'Video started':item.kind==='greeting'?'Greeting shown':'Photo shown',item.path||'');
  showYear(item);
- const card=document.getElementById('startup-ip');
- card.hidden=true;clearTimeout(ipTimer);
- if(firstPhoto&&item.kind==='image'){
-  firstPhoto=false;try{sessionStorage.setItem('ip-shown','1')}catch{}card.hidden=false;ipTimer=setTimeout(()=>card.hidden=true,10000);
- }
  visible=item;showReminder();serial++;report()}
 setInterval(report,1000);
 let birthday=null,step=-1;
