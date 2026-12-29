@@ -1,5 +1,17 @@
 # Changes
 
+## 0.9.33.116
+
+- Save YouTube video and live stream links from Playback or Images. Tick links for the normal slideshow, schedule them in Seasonal events, or use Play now (solo) until you resume the slideshow.
+- Image Preview shows HDMI progress, five-second snapshots and an optional muted browser player. The playing link also gets snapshots on its card. YouTube requires internet and embedding permission. On 1 GB Pis, streaming performance depends on the video and network.
+- Filter logs by multiple categories, including HTTP requests, heartbeat and network status. Integration now labels the local upload link Local URL. The account menu includes Change password and the permissions guide is collapsed below Accounts.
+
+**Existing installations** can install the signed update through Maintenance → Updates. For five-second HDMI snapshots, run the following once in PuTTY if grim is missing. Fresh Standard and Light installers include it. Without capture support the video cover remains available.
+
+```bash
+sudo apt-get update && sudo apt-get install -y grim
+```
+
 ## 0.9.33.115
 
 - Playback now has Settings and Music tabs styled like Events, with keyboard navigation and deep links. Tab switching keeps controls and pending automatic saves intact.

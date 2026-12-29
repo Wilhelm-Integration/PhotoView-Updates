@@ -152,7 +152,7 @@ class DisplayDiagnostics:
             if kind=='video' and not self.telemetry['ended'] and now-self.last_advance>30 and not self.stalled:
                 self.log('playback_not_advancing',slide+' · position='+str(position)+' · paused='+str(self.telemetry['paused']));self.stalled=True
             if now-self.last_summary>=60:
-                self.log('player_heartbeat',json.dumps(self.telemetry,separators=(',',':')),routine=True);self.last_summary=now
+                self.log('player_heartbeat',json.dumps(self.telemetry,separators=(',',':')),routine=False);self.last_summary=now
 
     def preference(self):
         with self.ns['connect']() as db:row=db.execute("SELECT value FROM settings WHERE key='display_mirror'").fetchone()
@@ -280,7 +280,7 @@ def register(ns):
 
     @app.get('/api/display/diagnostics/view',response_class=HTMLResponse)
     def diagnostic_view(user=Depends(admin)):
-        body='<h2>Playback, HDMI and browser logs</h2><p>Latest 500 entries from the rotating playback log. Times are UTC; boot and elapsed-time markers distinguish restarts and clock changes.</p>'+FILTER_HTML+'''<p id="display-log-count" role="status"></p><div id="display-log-rows" style="overflow:auto"></div><p><a href="/api/display/diagnostics/log">Open raw log</a></p><script>
+        body='<h2>Playback, HDMI and browser logs</h2><p>Latest 500 entries from the rotating playback log. Times are UTC; boot and elapsed-time markers distinguish restarts and clock changes.</p>'+ns.get('ACTIVITY_FILTER_HTML',FILTER_HTML)+'''<p id="display-log-count" role="status"></p><div id="display-log-rows" style="overflow:auto"></div><p><a href="/api/display/diagnostics/log">Open raw log</a></p><script>
 async function loadActivity(){try{const r=await fetch('/api/display/diagnostics/entries',{cache:'no-store'}),x=await r.json();if(!r.ok)throw Error(x.detail||'Could not load playback log');const rows=window.filterPhotoViewLogRows(x),table=document.createElement('table');for(const row of rows){const tr=document.createElement('tr');for(const field of ['at','actor','action','detail']){const td=document.createElement('td');td.textContent=row[field];tr.append(td)}table.append(tr)}document.getElementById('display-log-rows').replaceChildren(table);document.getElementById('display-log-count').textContent=rows.length+' matching entries out of '+x.length}catch(e){document.getElementById('display-log-count').textContent=e.message}}
 loadActivity();setInterval(()=>{if(!document.hidden)loadActivity()},5000);</script>'''
         return HTMLResponse(ns['page']('System Status',body,user),headers={'Cache-Control':'no-store'})
