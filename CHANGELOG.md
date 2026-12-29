@@ -1,5 +1,10 @@
 # Changes
 
+## 0.9.33.114
+
+- New Photo manager and View only accounts use photos as the temporary password and retain the first-sign-in password-change requirement. Admin creation and resets keep generated passwords; existing accounts are unchanged.
+- Accounts rows follow Username, Role, Alerts, Status, Email address, with a wide email field and Save/Reset password beneath. Responsive stacking and accessible control labels are included; account actions safely handle quoted names.
+
 ## 0.9.33.113
 
 - New standard/light installers disable hardware video decoding while retaining GPU compositing. This avoids the bcm2835 decoder-driver crash seen on .36. Software decoding may need lower-resolution video on slower Pis.
