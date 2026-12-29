@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.112"
+VERSION = "0.9.33.113"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -6761,6 +6761,8 @@ maintenance.register(app,require_admin,mounted_usb_roots,VERSION,audit_event=aud
 
 import display_health
 display_health.register(globals())
+import video_decoder
+video_decoder.register(globals())
 
 import seasonal_events
 seasonal_events.register(globals())

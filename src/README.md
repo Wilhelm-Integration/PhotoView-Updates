@@ -1,13 +1,15 @@
-# PhotoView 0.9.33.112 application source
+# PhotoView 0.9.33.113 application source
 
 This source adds the Pi 3 low-memory profile. Clean setup and signature checks passed on the Pi 3; HDMI playback and sustained stability are pending. Use the signed installer or update under Releases for other
 devices, following the installation steps in the repository root.
 
 Automatic HDMI video recovery skips videos after 30 seconds without playback progress in both profiles and records the file and recovery action in the logs. It does not remove the file.
 
+New installers use software video decoding. Existing signed updates provide a local one-time system setup helper and Admin-only decoder status; see the root README for the sudo command.
+
 Files:
 
-- `photoview.py`: application and web pages, version 0.9.33.112.
+- `photoview.py`: application and web pages, version 0.9.33.113.
 - `group_sharing.py`: Integration tabs, guest upload links, photo sharing and
   the Email/WhatsApp Read me guides. This module must accompany the application.
 - `photoview-wifi.py`: restricted Wi-Fi control service for hardware/radio status, on/off, scanning and joining networks; see the root README for older-install setup.
@@ -38,3 +40,5 @@ personal media are included here.
 - `display_health.py`: bounded display/playback diagnostics, filtered logs and optional native HDMI mirroring; embedded in signed updates.
 
 - `seasonal_events.py`: separate Events tabs, calendar date ranges, media collections and mix/takeover playback; embedded in signed updates.
+
+- `video_decoder.py`: signed-update setup-helper preparation, decoder status and explicit system setup CLI. Embedded in the two-file update and included as `kit/photoview-video-setup.py` in clean installers.

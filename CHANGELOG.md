@@ -1,5 +1,10 @@
 # Changes
 
+## 0.9.33.113
+
+- New standard/light installers disable hardware video decoding while retaining GPU compositing. This avoids the bcm2835 decoder-driver crash seen on .36. Software decoding may need lower-resolution video on slower Pis.
+- Signed updates prepare a one-time local setup helper for existing Pis. Run the documented sudo command once to preserve current kiosk flags and apply the protected service change; the app updater does not gain administrator privileges. Added Admin-only configured/running decoder status and Read me instructions to Display & Sensors.
+
 ## 0.9.33.112
 
 - Automatic HDMI video recovery in both profiles: skip after 30 seconds without playback progress, including startup hangs. Healthy videos retain their full duration; files remain in the library.
