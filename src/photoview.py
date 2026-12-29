@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.116"
+VERSION = "0.9.33.117"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -792,21 +792,20 @@ BULK_MOVE_HTML=r'''<style>.media-grid .media-entry input.bulk-move-check{positio
 })();
 </script>'''
 
-def playback_tabs(settings,music,online=""):
+def playback_tabs(settings,music):
     return r'''<style>
 .playback-tabs{display:flex;flex-wrap:wrap;gap:6px;border-bottom:1px solid var(--line);margin-bottom:20px}
 .playback-tabs button{border-radius:10px 10px 0 0;margin-bottom:-1px;border:1px solid var(--line)}
 .playback-tabs [aria-selected=false]{background:var(--field);color:var(--text)}
-#playback-settings[hidden],#playback-music[hidden],#playback-online[hidden]{display:none!important}
+#playback-settings[hidden],#playback-music[hidden]{display:none!important}
 #playback-feedback:has(#playback-result:empty){display:none}
 </style><div id="playback-page"><div class="playback-tabs" role="tablist" aria-label="Playback">
 <button type="button" role="tab" id="playback-tab-settings" aria-selected="true" aria-controls="playback-settings">Settings</button>
 <button type="button" role="tab" id="playback-tab-music" aria-selected="false" aria-controls="playback-music" tabindex="-1">Music</button>
-<button type="button" role="tab" id="playback-tab-online" aria-selected="false" aria-controls="playback-online" tabindex="-1">Online video</button>
 </div><div id="playback-settings" role="tabpanel" aria-labelledby="playback-tab-settings">'''+settings+r'''</div>
-<div id="playback-music" role="tabpanel" aria-labelledby="playback-tab-music" hidden>'''+music+r'''</div><div id="playback-online" role="tabpanel" aria-labelledby="playback-tab-online" hidden>'''+online+r'''</div></div><script>
+<div id="playback-music" role="tabpanel" aria-labelledby="playback-tab-music" hidden>'''+music+r'''</div></div><script>
 (()=>{
- const names=['settings','music','online'];
+ const names=['settings','music'];
  function show(name){
   for(const value of names){const selected=value===name,button=document.getElementById('playback-tab-'+value);button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;document.getElementById('playback-'+value).hidden=!selected}
   history.replaceState(null,'','#'+name);
@@ -816,7 +815,7 @@ def playback_tabs(settings,music,online=""):
   button.onclick=()=>show(name);
   button.onkeydown=event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){event.preventDefault();const next=event.key==='Home'?0:event.key==='End'?names.length-1:(index+(event.key==='ArrowRight'?1:-1)+names.length)%names.length;show(names[next]);document.getElementById('playback-tab-'+names[next]).focus()}};
  }
- const fromHash=()=>show(names.includes(location.hash.slice(1))?location.hash.slice(1):'settings');
+ const fromHash=()=>location.hash==='#online'?location.replace('/import#tab-online'):show(names.includes(location.hash.slice(1))?location.hash.slice(1):'settings');
  window.addEventListener('hashchange',fromHash);fromHash();
 })();
 </script>'''
@@ -879,17 +878,18 @@ def import_history(before:int=0,u=Depends(current_user),source:str="all",failed:
         entries.append(dict(label=label,detail=detail,at=format_timestamp(row['at'])))
     return dict(entries=entries,cursor=rows[99]['id'] if len(rows)>100 else 0)
 
-def import_tabs(upload,usb=None):
+def import_tabs(upload,usb=None,online=False):
     panels=([('usb','USB',usb)] if usb else [])+[('upload','Upload',upload),('logs','Logs','''<h3>Import history</h3>
 <label>Source <select id="history-source"><option value="all">All logs</option><option value="usb">USB only</option><option value="upload">Upload only</option></select></label>
 <label><input type="checkbox" id="history-failed"> Failed only</label>
 <button type="button" id="history-refresh">Refresh</button> <span id="history-note" role="status"></span>
 <ol id="history-list" style="list-style:none;padding:0;overflow-wrap:anywhere"></ol>
 <button type="button" id="history-more" hidden>Show older entries</button>''')]
+    if online:panels.insert(-1,('online','Online video',online_video_panel()))
     tabs=''.join(f'<button type="button" role="tab" id="tab-{key}" aria-controls="import-{key}">{title}</button>' for key,title,_ in panels)
     content=''.join(f'<div role="tabpanel" id="import-{key}" aria-labelledby="tab-{key}" hidden>{html}</div>' for key,_,html in panels)
     return '''<h2>Import</h2><style>
-#import-tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin-bottom:18px}
+#import-tabs{display:flex;flex-wrap:wrap;gap:6px;border-bottom:1px solid var(--line);margin-bottom:18px}
 #import-tabs button{flex:1;max-width:160px;margin:0;padding:12px 4px;border-radius:10px 10px 0 0}
 #import-tabs [aria-selected=false]{background:transparent;color:var(--text);border:1px solid var(--line)}
 .import-history{margin:16px 0;padding:12px;border:1px solid var(--line);border-radius:12px}
@@ -4692,9 +4692,9 @@ for(const folder of document.querySelectorAll('.folder-drop')){
             else: preview='<p>Preview unavailable for this file type.</p>'
             return f'<div class="pending-item">{preview}<p><b>{escape(x["sender"])}</b> · {escape(x["filename"])} · {escape(format_timestamp(x["received_at"]))}</p><button onclick="review({x["id"]},\'approved\')">Approve</button> <button onclick="review({x["id"]},\'blocked\')">Block</button></div>'
         body+='<div id="pending-uploads"><h2>Pending approval</h2>'+((f'<p>{len(pending)} item(s) waiting for review.</p><button id="approve-all">Approve ALL ({len(pending)})</button> <span id="approve-all-result"></span>') if pending else '<p>No pending uploads.</p>')+''.join(pending_item(x) for x in pending)+'</div><script>function review(id,state){fetch(`/api/submissions/${id}/review`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({state})}).then(r=>r.ok?location.reload():alert("Review failed"))}document.getElementById("pending-uploads").onclick=async event=>{const approveAll=event.target.closest("#approve-all");if(!approveAll)return;if(!confirm("Approve all pending uploads?"))return;approveAll.disabled=true;document.querySelector("#approve-all-result").textContent="Approving pending uploads…";try{let r=await fetch("/api/submissions/approve-all",{method:"POST"}),x=await r.json();if(!r.ok)throw Error(x.detail||"Could not approve all uploads");document.querySelector("#approve-all-result").textContent="Approved "+x.approved+" item(s).";location.reload()}catch(e){approveAll.disabled=false;document.querySelector("#approve-all-result").textContent=e.message}}</script>'
-        body=import_tabs(body,usb)
+        body=import_tabs(body,usb,online=True)
     elif section=='import':
-        body=import_tabs(upload_panel(u)+(manager_approvals() if can_manage_media(u) else ''))
+        body=import_tabs(upload_panel(u)+(manager_approvals() if can_manage_media(u) else ''),online=can_manage_media(u))
     elif section=='display':
         pins=[(2,3),(3,5),(4,7),(14,8),(15,10),(17,11),(18,12),(27,13),(22,15),(23,16),(24,18),(10,19),(9,21),(25,22),(11,23),(8,24),(7,26),(5,29),(6,31),(12,32),(13,33),(19,35),(16,36),(26,37),(20,38),(21,40)]
         with connect() as db: sensor_cfg={x['key']:x['value'] for x in db.execute("SELECT key,value FROM settings WHERE key LIKE 'sensor_%'").fetchall()}
@@ -4804,7 +4804,7 @@ for(const folder of document.querySelectorAll('.folder-drop')){
 })();
 </script>'''
         body+=PLAYBACK_AUTOSAVE_HTML
-        body=playback_tabs(body,music_panel(),online_video_panel())
+        body=playback_tabs(body,music_panel())
     elif section=='preview':
         config,_,_=playback_items()
         metadata_labels={'all':'All available metadata','filename':'File name','capture':'Capture date','dimensions':'Dimensions','camera':'Camera','lens':'Lens','exposure':'Exposure details','gps':'GPS location','file_size':'File size','duration':'Video duration','video_codec':'Video codec','frame_rate':'Frame rate'}

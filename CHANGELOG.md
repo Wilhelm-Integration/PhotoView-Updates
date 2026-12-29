@@ -1,5 +1,9 @@
 # Changes
 
+## 0.9.33.117
+
+- Online video now sits between Upload and Logs in Import. Playback retains Settings and Music. Old Playback bookmarks redirect to the new tab. Images keeps the shared library, including saved links, event assignments and slideshow selections.
+
 ## 0.9.33.116
 
 - Save YouTube video and live stream links from Playback or Images. Tick links for the normal slideshow, schedule them in Seasonal events, or use Play now (solo) until you resume the slideshow.
