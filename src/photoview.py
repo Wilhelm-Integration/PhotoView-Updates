@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.119"
+VERSION = "0.9.33.120"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -878,7 +878,7 @@ def import_history(before:int=0,u=Depends(current_user),source:str="all",failed:
         entries.append(dict(label=label,detail=detail,at=format_timestamp(row['at'])))
     return dict(entries=entries,cursor=rows[99]['id'] if len(rows)>100 else 0)
 
-def import_tabs(upload,usb=None,online=False):
+def import_tabs(upload,usb=None,online=False,reviewer=None):
     upload+='<p style="margin:20px 0 0"><small>Photos up to 25 MB · MP4 and MOV videos up to 500 MB. MOV files are converted to MP4 on the Pi. Use H.264 video and AAC audio for reliable playback.</small></p>'
     panels=([('usb','USB',usb)] if usb else [])+[('upload','Upload',upload),('logs','Logs','''<h3>Import history</h3>
 <label>Source <select id="history-source"><option value="all">All logs</option><option value="usb">USB only</option><option value="upload">Upload only</option></select></label>
@@ -887,11 +887,20 @@ def import_tabs(upload,usb=None,online=False):
 <ol id="history-list" style="list-style:none;padding:0;overflow-wrap:anywhere"></ol>
 <button type="button" id="history-more" hidden>Show older entries</button>''')]
     if online:panels.insert(-1,('online','Online video',online_video_panel()))
+    if reviewer:
+        queue=pending_queue(reviewer)
+        title=f'Pending approval <span id="pending-count">{queue["count"]}</span>'
+        panel=f'''<h3>Pending approval</h3><p>Review photos and videos from uploads, email and local links.</p>
+<p id="review-status" role="status"></p><div id="pending-uploads" data-revision="{queue['revision']}">{queue['html']}</div>'''
+        panels.insert(0,('pending',title,panel))
     tabs=''.join(f'<button type="button" role="tab" id="tab-{key}" aria-controls="import-{key}">{title}</button>' for key,title,_ in panels)
     content=''.join(f'<div role="tabpanel" id="import-{key}" aria-labelledby="tab-{key}" hidden>{html}</div>' for key,_,html in panels)
     return '''<h2>Import</h2><style>
 #import-tabs{display:flex;flex-wrap:wrap;gap:6px;border-bottom:1px solid var(--line);margin-bottom:18px}
 #import-tabs button{flex:1;max-width:160px;margin:0;padding:12px 4px;border-radius:10px 10px 0 0}
+#import-tabs #tab-pending{flex:0 1 205px;max-width:none;white-space:nowrap}
+#pending-count{display:inline-block;padding:2px 8px;margin-left:4px;border-radius:20px;background:#ffd363;color:#312500;font-weight:700}
+.pending-item{padding:16px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 #import-tabs [aria-selected=false]{background:transparent;color:var(--text);border:1px solid var(--line)}
 .import-history{margin:16px 0;padding:12px;border:1px solid var(--line);border-radius:12px}
 .import-history summary{cursor:pointer;font-weight:600}
@@ -942,7 +951,42 @@ def import_tabs(upload,usb=None,online=False):
    if(j!==undefined){e.preventDefault();select(tabs[(j+tabs.length)%tabs.length],true)}
   };
  });
- select(tabs.find(t=>'#'+t.id===location.hash)||tabs[0]);
+ const pending=byId('pending-uploads'),badge=byId('pending-count'),notice=byId('review-status');
+ const normal=byId('tab-usb')||byId('tab-upload');
+ select(tabs.find(t=>'#'+t.id===location.hash)||(badge&&Number(badge.textContent)?byId('tab-pending'):normal));
+ if(!pending)return;
+ let reviewing=false,sequence=0;
+ async function refreshQueue(){
+  if(reviewing)return;
+  const ticket=++sequence;
+  try{
+   const r=await fetch('/api/submissions/pending?revision='+encodeURIComponent(pending.dataset.revision),{cache:'no-store'});
+   if(!r.ok)throw Error();
+   const data=await r.json();
+   if(ticket!==sequence)return;
+   if(data.html!==undefined){pending.innerHTML=data.html;pending.dataset.revision=data.revision}
+   badge.textContent=String(data.count);
+   if(notice.textContent==='Could not refresh approvals.')notice.textContent='';
+  }catch{if(ticket===sequence)notice.textContent='Could not refresh approvals.'}
+ }
+ pending.onclick=async e=>{
+  const b=e.target.closest('button[data-review-id],#approve-all');
+  if(!b||reviewing)return;
+  const all=b.id==='approve-all';
+  if(all&&!confirm('Approve every currently pending photo and video?'))return;
+  reviewing=true;sequence++;b.disabled=true;notice.textContent='Saving…';
+  try{
+   const path=all?'approve-all':b.dataset.reviewId+'/review';
+   const r=await fetch('/api/submissions/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({state:b.dataset.reviewState})});
+   const data=await r.json();
+   if(!r.ok)throw Error(data.detail||'Review failed');
+   notice.textContent=all?'Approved '+data.approved+' items.':b.dataset.reviewState==='approved'?'Approved.':'Blocked.';
+  }catch(err){notice.textContent=err.message}
+  finally{b.disabled=false;reviewing=false;await refreshQueue()}
+ };
+ document.addEventListener('uploads-complete',refreshQueue);
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshQueue()});
+ setInterval(()=>{if(!document.hidden&&!reviewing)refreshQueue()},10000);
 })();
 </script>'''
 
@@ -1085,17 +1129,7 @@ async function uploadQueue(){
  result.textContent=received+' of '+files.length+' received. '+(files.length-received)+' failed or unconfirmed.';
  transferText.textContent=result.textContent;if(received===files.length)transferBar.value=100;
  files=[];busy=false;refresh.hidden=false;
- const pending=document.getElementById('pending-uploads');
- if(received&&pending){
-  try{
-   const page=await fetch(location.pathname,{cache:'no-store'});
-   if(!page.ok)throw Error();
-   const fresh=new DOMParser().parseFromString(await page.text(),'text/html').getElementById('pending-uploads');
-   if(!fresh)throw Error();
-   pending.replaceChildren(...fresh.childNodes);
-  }catch{result.textContent+=' Could not refresh pending approvals. Use Refresh page.'}
- }
-
+ if(received)document.dispatchEvent(new Event('uploads-complete'));
 };
 })()</script>'''.replace('{{SENDER}}',sender_control).replace('{{HISTORY}}',''.join(history) or '<li id="empty-uploads">No uploads yet.</li>')
 
@@ -3953,15 +3987,28 @@ def people_page():
 ACCOUNT_PERMISSIONS_HTML='''<details class="settings-card"><summary>Account roles and permissions</summary><p>Choose Photo manager for a regular user who manages the photo library and playback. Existing accounts keep their current role until an administrator changes it.</p><div style="overflow:auto"><table><tr><th>Permission</th><th>View only</th><th>Photo manager</th><th>Admin</th></tr><tr><td>Minimum chosen password</td><td>6 characters</td><td>6 characters</td><td>12 characters</td></tr><tr><td>View photos, videos and events</td><td>Yes</td><td>Yes</td><td>Yes</td></tr><tr><td>Submit uploads for approval</td><td>Yes</td><td>Yes</td><td>Yes</td></tr><tr><td>Approve or block submitted photos</td><td>No</td><td>Yes</td><td>Yes</td></tr><tr><td>Create folders; rename, move or delete library files</td><td>No</td><td>Yes</td><td>Yes</td></tr><tr><td>Choose slideshow items, order, timing and music</td><td>No</td><td>Yes</td><td>Yes</td></tr><tr><td>Edit people/events, face scanning and USB imports</td><td>No</td><td>No</td><td>Yes</td></tr><tr><td>Accounts, network, integrations, system logs, updates and display hardware</td><td>No</td><td>No</td><td>Yes</td></tr><tr><td>Change own password in My account</td><td>Yes</td><td>Yes</td><td>Yes</td></tr></table></div><p>Photo managers can delete media and approve other people's submissions. They cannot create users, reset other passwords, change roles or edit system settings. Promoting a regular account to Admin requires a new password of at least 12 characters at the next sign-in.</p></details>'''
 
 
-def manager_approvals():
-    with connect() as db:rows=db.execute("SELECT id,filename,sender FROM submissions WHERE state='pending' ORDER BY id DESC").fetchall()
-    body='<div id="pending-uploads"><section id="manager-approvals"><h2>Pending approval</h2>'
-    if not rows:body+='<p>No pending uploads.</p>'
-    for row in rows:
-        ident=row['id'];url=f'/api/submissions/{ident}/preview'
-        preview=f'<video controls preload="metadata" src="{url}" style="max-width:420px;max-height:260px"></video>' if Path(row['filename']).suffix.lower()=='.mp4' else f'<img alt="Pending photo" src="{url}" loading="lazy" style="max-width:420px;max-height:260px">'
-        body+=f'<article>{preview}<p>{escape(row["filename"])} · {escape(row["sender"])}</p><button data-review-id="{ident}" data-review-state="approved">Approve</button> <button data-review-id="{ident}" data-review-state="blocked">Block</button></article>'
-    return body+'''<p role="status" id="manager-review-result"></p></section></div><script>(()=>{document.addEventListener('click',async e=>{const b=e.target.closest('[data-review-id]');if(!b||!b.closest('#manager-approvals'))return;const status=document.getElementById('manager-review-result');b.disabled=true;try{const r=await fetch('/api/submissions/'+b.dataset.reviewId+'/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({state:b.dataset.reviewState})}),s=await r.json();if(!r.ok)throw Error(s.detail||'Review failed');b.closest('article').remove();status.textContent='Submission '+b.dataset.reviewState}catch(error){b.disabled=false;status.textContent=error.message}})})();</script>'''
+def pending_queue(user,revision=''):
+    with connect() as db:
+        rows=db.execute("SELECT id,sender,filename,received_at FROM submissions WHERE state='pending' ORDER BY id DESC").fetchall()
+    count=len(rows)
+    stamp=f"{count}-{rows[0]['id'] if rows else 0}"
+    result=dict(count=count,revision=stamp)
+    if revision==stamp:return result
+    def pending_item(x):
+        suffix=Path(x['filename']).suffix.lower(); url=f"/api/submissions/{x['id']}/preview"
+        if suffix=='.mp4': preview=f'<video controls preload="metadata" style="max-width:min(100%,520px);max-height:360px;background:#080a0e" aria-label="Preview of {escape(x["filename"],quote=True)}"><source src="{url}" type="video/mp4">Your browser cannot play this video.</video>'
+        elif suffix in ('.jpg','.jpeg','.png','.bmp','.heic','.heif'): preview=f'<img src="{url}" alt="Preview of {escape(x["filename"],quote=True)}" loading="lazy" style="display:block;max-width:min(100%,520px);max-height:360px;object-fit:contain;background:#080a0e;border-radius:8px">'
+        else: preview='<p>Preview unavailable for this file type.</p>'
+        return f'<div class="pending-item">{preview}<p><b>{escape(x["sender"])}</b> · {escape(x["filename"])} · {escape(format_timestamp(x["received_at"]))}</p><button data-review-id="{x["id"]}" data-review-state="approved">Approve</button> <button data-review-id="{x["id"]}" data-review-state="blocked">Block</button></div>'
+    head='<p>No pending uploads.</p>' if not count else ''
+    if count and user['role']=='Admin':
+        head=f'<p><button id="approve-all">Approve ALL ({count})</button></p>'
+    result['html']=head+''.join(pending_item(row) for row in rows)
+    return result
+
+@app.get('/api/submissions/pending')
+def pending_submissions(revision:str='',u=Depends(require_media_manager)):
+    return pending_queue(u,revision)
 
 
 @app.get('/{section}',response_class=HTMLResponse)
@@ -4456,7 +4503,7 @@ for(const folder of document.querySelectorAll('.folder-drop')){
 '''
         body+=image_navigation(u)+DUPLICATES+'<script>document.querySelector(".database-layout").before(document.getElementById("copy-report"))</script>'
     elif section=='import' and u['role']=='Admin':
-        with connect() as db: row=db.execute("SELECT value FROM settings WHERE key='usb_auto'").fetchone(); imports=db.execute('SELECT folder,count(*) AS n,max(imported_at) AS latest FROM usb_imported GROUP BY folder ORDER BY latest DESC LIMIT 15').fetchall(); pending=db.execute("SELECT id,sender,filename,received_at FROM submissions WHERE state='pending' ORDER BY id DESC").fetchall()
+        with connect() as db: row=db.execute("SELECT value FROM settings WHERE key='usb_auto'").fetchone(); imports=db.execute('SELECT folder,count(*) AS n,max(imported_at) AS latest FROM usb_imported GROUP BY folder ORDER BY latest DESC LIMIT 15').fetchall()
         auto=bool(row and row['value']=='1')
         body='<h3>USB import</h3><p id="drive-status" role="status">Checking USB…</p><label><input type="checkbox" id="usbauto" '+('checked' if auto else '')+'> Automatically import supported files when a USB drive is mounted</label> <button id="saveusb">Save option</button> <button id="importusb">Import all supported files from all drives</button><p id="usbresult"></p><progress id="usb-import-progress" max="100" value="0" hidden aria-label="USB import progress" style="width:min(100%,34rem);height:20px"></progress><button id="usb-import-cancel" type="button" hidden>Cancel import</button><p id="usb-import-progress-text" role="status"></p><div id="drive-files" hidden style="border:1px solid var(--line);border-radius:14px;padding:clamp(12px,2vw,22px);margin:18px 0;background:var(--field);min-width:0"><h3 style="margin-top:0">Browse USB drives</h3><style>#drive-folders button{background:#f6cf55!important;color:#352700!important;border:1px solid #bd901b!important}#drive-folders button:hover{background:#ffe58c!important}#drive-folders button:focus-visible{outline:3px solid var(--accent);outline-offset:3px}.usb-drive-tabs{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.usb-drive-tabs button{background:var(--surface);border:1px solid var(--line);color:var(--text);margin:0}.usb-drive-tabs button[aria-selected=true]{background:var(--wash);color:var(--accent);border:2px solid var(--accent);font-weight:700}</style><div id="drive-choice" class="usb-drive-tabs" role="tablist" aria-label="USB drives"></div><div id="drive-browser" role="tabpanel" aria-label="Selected USB drive"><p><small>Choose a drive, then open its folders. Exact duplicates are checked and skipped during import. Imported status shows copies verified during this session. Tick all applies only to the current folder.</small></p><div id="drive-crumbs" role="navigation" aria-label="USB folder path" style="display:flex;gap:6px;flex-wrap:wrap;margin:12px 0"></div><button type="button" id="drive-up" disabled>Up one folder</button><h4 id="drive-folder-title">Folders</h4><div id="drive-folders" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;max-height:240px;overflow:auto"></div><h4>Files in this folder</h4><p><small>To import only selected files, turn off automatic import and save the option before connecting the drive.</small></p> <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin:12px 0"><label>Show <select id="drive-filter" autocomplete="off"><option value="all">All files</option><option value="imported">Already imported</option><option value="new">Not imported</option></select></label><label><input type="checkbox" id="drive-all" disabled> Tick all</label></div><button type="button" id="drive-select" disabled>Import selected (0)</button> <button type="button" id="drive-refresh">Refresh files</button> <span id="drive-count" role="status"></span><div id="drive-list" tabindex="0" style="max-height:320px;overflow:auto;overflow-wrap:anywhere;margin:10px 0"></div><button type="button" id="drive-more" hidden>Show more files</button></div></div><details class="import-history"><summary>USB log</summary><h3>Recent USB imports</h3>'+(''.join(f'<p><b>{escape(x["folder"])}</b> · {x["n"]} file(s) · {escape(format_timestamp(x["latest"]))}</p>' for x in imports) or '<p>No USB imports recorded yet.</p>')
         body+='''<script>
@@ -4680,16 +4727,9 @@ for(const folder of document.querySelectorAll('.folder-drop')){
         body+='<h3>USB import log</h3><small>Latest 100 entries · Newest first · Updates every 5 seconds</small><div id="usb-log" tabindex="0" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:330px;overflow:auto;padding:14px;margin-top:10px;background:var(--field);border-radius:10px;font:13px/1.8 monospace">Loading…</div>'
         usb=body+'</details><p><small>FAT and exFAT USB drives mount automatically in read-only mode. Every insertion checks Images for identical copies. Deleted photos can return if they are still on the drive. Supported: JPG, JPEG, PNG, BMP, MP4, HEIC, HEIF.</small></p>'
         body=upload_panel(u)
-        def pending_item(x):
-            suffix=Path(x['filename']).suffix.lower(); url=f"/api/submissions/{x['id']}/preview"
-            if suffix=='.mp4': preview=f'<video controls preload="metadata" style="max-width:min(100%,520px);max-height:360px;background:#080a0e" aria-label="Preview of {escape(x["filename"],quote=True)}"><source src="{url}" type="video/mp4">Your browser cannot play this video.</video>'
-            elif suffix in ('.jpg','.jpeg','.png','.bmp','.heic','.heif'): preview=f'<img src="{url}" alt="Preview of {escape(x["filename"],quote=True)}" loading="lazy" style="display:block;max-width:min(100%,520px);max-height:360px;object-fit:contain;background:#080a0e;border-radius:8px">'
-            else: preview='<p>Preview unavailable for this file type.</p>'
-            return f'<div class="pending-item">{preview}<p><b>{escape(x["sender"])}</b> · {escape(x["filename"])} · {escape(format_timestamp(x["received_at"]))}</p><button onclick="review({x["id"]},\'approved\')">Approve</button> <button onclick="review({x["id"]},\'blocked\')">Block</button></div>'
-        body+='<div id="pending-uploads"><h2>Pending approval</h2>'+((f'<p>{len(pending)} item(s) waiting for review.</p><button id="approve-all">Approve ALL ({len(pending)})</button> <span id="approve-all-result"></span>') if pending else '<p>No pending uploads.</p>')+''.join(pending_item(x) for x in pending)+'</div><script>function review(id,state){fetch(`/api/submissions/${id}/review`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({state})}).then(r=>r.ok?location.reload():alert("Review failed"))}document.getElementById("pending-uploads").onclick=async event=>{const approveAll=event.target.closest("#approve-all");if(!approveAll)return;if(!confirm("Approve all pending uploads?"))return;approveAll.disabled=true;document.querySelector("#approve-all-result").textContent="Approving pending uploads…";try{let r=await fetch("/api/submissions/approve-all",{method:"POST"}),x=await r.json();if(!r.ok)throw Error(x.detail||"Could not approve all uploads");document.querySelector("#approve-all-result").textContent="Approved "+x.approved+" item(s).";location.reload()}catch(e){approveAll.disabled=false;document.querySelector("#approve-all-result").textContent=e.message}}</script>'
-        body=import_tabs(body,usb,online=True)
+        body=import_tabs(body,usb,online=True,reviewer=u)
     elif section=='import':
-        body=import_tabs(upload_panel(u)+(manager_approvals() if can_manage_media(u) else ''),online=can_manage_media(u))
+        body=import_tabs(upload_panel(u),online=can_manage_media(u),reviewer=u if can_manage_media(u) else None)
     elif section=='display':
         pins=[(2,3),(3,5),(4,7),(14,8),(15,10),(17,11),(18,12),(27,13),(22,15),(23,16),(24,18),(10,19),(9,21),(25,22),(11,23),(8,24),(7,26),(5,29),(6,31),(12,32),(13,33),(19,35),(16,36),(26,37),(20,38),(21,40)]
         with connect() as db: sensor_cfg={x['key']:x['value'] for x in db.execute("SELECT key,value FROM settings WHERE key LIKE 'sensor_%'").fetchall()}

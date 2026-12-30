@@ -1,5 +1,11 @@
 # Changes
 
+## 0.9.33.120
+
+Admins and Photo managers can review email attachments, signed-in uploads and local link submissions under **Import → Pending approval**. Import opens this tab when items are waiting unless you follow a direct link to another tab. The badge counts pending photos and videos and refreshes every 10 seconds while Import is visible.
+
+Choose **Approve** to add an item to Images or **Block** to reject it. Admins can also choose **Approve ALL**. View only accounts cannot see the queue.
+
 ## 0.9.33.119
 
 Drop or choose one or more files in **Import → Upload** to start uploading immediately. You can add more files while the queue is running. Keep the page open until the results appear. For a single file, enter an optional name before choosing it.
