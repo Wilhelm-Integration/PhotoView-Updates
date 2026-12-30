@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.123"
+VERSION = "0.9.33.124"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -88,6 +88,9 @@ def init_db():
         db.execute('CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, email TEXT NOT NULL DEFAULT "", role TEXT NOT NULL, password_hash TEXT NOT NULL, must_change INTEGER NOT NULL DEFAULT 1, alerts INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1)')
         db.execute('CREATE TABLE IF NOT EXISTS web_sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL,credential TEXT NOT NULL,expires_at REAL NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+        if db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('web_timeout_minutes','30')").rowcount:
+            now=time.time()
+            db.execute('UPDATE web_sessions SET expires_at=? WHERE expires_at>?',(now+1800,now))
         db.execute('CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS submissions(id INTEGER PRIMARY KEY, sender TEXT NOT NULL, filename TEXT NOT NULL, stored_name TEXT NOT NULL, state TEXT NOT NULL DEFAULT "pending", received_at TEXT NOT NULL, reviewed_by TEXT NOT NULL DEFAULT "")')
         db.execute('CREATE TABLE IF NOT EXISTS mail_seen(message_id TEXT PRIMARY KEY, received_at TEXT NOT NULL)')
@@ -433,31 +436,48 @@ def log_maintenance_result():
     return True
 
 
+def log_policy():
+    with connect() as db:
+        cfg=dict(db.execute("SELECT key,value FROM settings WHERE key GLOB 'log_*'"))
+        if cfg.get('log_level')=='TRACE' and float(cfg.get('log_until',0))<=time.time():
+            db.execute('BEGIN IMMEDIATE')
+            cfg=dict(db.execute("SELECT key,value FROM settings WHERE key GLOB 'log_*'"))
+            if cfg.get('log_level')=='TRACE' and not cfg.get('log_until'):
+                row=db.execute("SELECT at FROM audit WHERE action='log_level_changed' AND detail='TRACE' ORDER BY id DESC LIMIT 1").fetchone()
+                cfg['log_until']=str((datetime.fromisoformat(row[0]).timestamp() if row else time.time())+1800)
+                db.execute("INSERT OR REPLACE INTO settings VALUES('log_until',?)",(cfg['log_until'],))
+            if cfg.get('log_level')=='TRACE' and float(cfg['log_until'])<=time.time():
+                db.execute("UPDATE settings SET value='INFO' WHERE key='log_level'")
+                db.execute("INSERT INTO audit(at,actor,action,detail) VALUES(?,?,?,?)",(datetime.now(timezone.utc).isoformat(),'system','log_level_changed','INFO (TRACE timer expired)'))
+                cfg['log_level']='INFO'
+    level=cfg.get('log_level','INFO')
+    return dict(level=level,minutes=int(cfg.get('log_minutes',30)),remaining=max(0,int(float(cfg.get('log_until',0))-time.time())) if level=='TRACE' else 0,
+                exclude=cfg.get('log_exclude','1')=='1',days=int(cfg.get('log_days',0)),http=int(cfg.get('log_http',0)))
+
 def configured_log_level():
-    try:
-        with connect() as db: row=db.execute("SELECT value FROM settings WHERE key='log_level'").fetchone()
-        level=str(row['value']).upper() if row else 'INFO'
-        return level if level in ('INFO','DEBUG','TRACE') else 'INFO'
-    except Exception: return 'INFO'
+    return log_policy()['level']
 
 @app.middleware('http')
 async def request_activity(request:Request,call_next):
-    level=configured_log_level(); started=time.monotonic(); status_code=500
+    policy=log_policy()
+    started=time.monotonic(); status_code=500
     request.state.photo_user='anonymous'
-    should_log=level in ('DEBUG','TRACE') and request.url.path not in ('/api/activity/logs','/api/ui-event') and not request.url.path.startswith(('/contribute/','/api/group-upload/'))
     try:
         response=await call_next(request); status_code=response.status_code
         if response.headers.get('content-type','').startswith('text/html'):
             response.headers['Cache-Control']='no-store'
         return response
-    except Exception as exc:
-        if should_log:
-            audit(getattr(request.state,'photo_user','anonymous'),'http_request_failed',f'{request.method} {request.url.path} · {type(exc).__name__}')
-        raise
     finally:
-        if should_log:
+        path=getattr(request.scope.get('route'),'path','[unmatched]')
+        routine=path.startswith(('/api/display/','/api/submissions/pending','/api/usb/status','/api/activity/','/static/','/api/preview/','/api/heartbeat'))
+        if status_code>=400 or (policy['level'] in ('DEBUG','TRACE') and path not in ('/api/ui-event','/account/activity','/api/activity/logs') and not (routine and policy['exclude'])):
             elapsed=round((time.monotonic()-started)*1000)
-            audit(getattr(request.state,'photo_user','anonymous'),'http_request',f'{request.method} {request.url.path} · HTTP {status_code} · {elapsed} ms')
+            try:
+                audit(request.state.photo_user,'http_request_failed' if status_code>=400 else 'http_request',f'{request.method} {path} · HTTP {status_code} · {elapsed} ms')
+            except Exception:
+                pass
+
+
 
 def format_timestamp(value):
     try: return datetime.fromisoformat(str(value)).astimezone().strftime('%Y-%m-%d %H:%M:%S')
@@ -596,7 +616,7 @@ NAV_PENDING_SCRIPT='''<script>(()=>{
  if(queue){
   const sync=()=>render(Number(queue.textContent));
   new MutationObserver(sync).observe(queue,{childList:true,characterData:true,subtree:true});
-  sync();return;
+  sync();
  }
  let busy=false;
  async function refresh(){
@@ -604,7 +624,14 @@ NAV_PENDING_SCRIPT='''<script>(()=>{
   busy=true;
   try{
    const response=await fetch('/api/submissions/pending-count',{cache:'no-store',signal:AbortSignal.timeout(8000)});
-   if(response.ok)render((await response.json()).count);
+   if(response.ok){
+     const {count,space}=await response.json(),meter=document.getElementById('pi-space');
+     if(!queue)render(count);
+     if(meter&&space){
+       meter.querySelector('span').textContent=space.percent+'% used · '+space.free;
+       const bar=meter.querySelector('progress');bar.value=space.percent;bar.style.accentColor=space.colour;
+     }
+   }
   }catch{}finally{busy=false}
  }
  document.addEventListener('visibilitychange',refresh);
@@ -660,9 +687,9 @@ def login(request:Request,username:str=Form(...),password:str=Form(...)):
     now=time.time();token=token_urlsafe(32)
     with connect() as db:
         db.execute('DELETE FROM web_sessions WHERE expires_at<=? OR token_hash=?',(now,sha256((request.cookies.get('pv_session') or '').encode()).hexdigest()))
-        db.execute('INSERT INTO web_sessions VALUES(?,?,?,?)',(sha256(token.encode()).hexdigest(),user['id'],sha256(user['password_hash'].encode()).hexdigest(),now+43200))
+        db.execute('INSERT INTO web_sessions VALUES(?,?,?,?)',(sha256(token.encode()).hexdigest(),user['id'],sha256(user['password_hash'].encode()).hexdigest(),session_deadline(now,web_timeout(db))))
     response=RedirectResponse('/preview',303)
-    response.set_cookie('pv_session',token,max_age=43200,httponly=True,samesite='strict',secure=request.url.scheme=='https')
+    session_cookie(response,request,token)
     return response
 
 @app.post('/account/logout')
@@ -696,6 +723,109 @@ def current_user(request:Request,c: HTTPBasicCredentials=Depends(auth)):
 def require_admin(u=Depends(current_user)):
     if u['role']!='Admin': raise HTTPException(403,'Admin access required')
     return u
+
+def web_timeout(db):
+    row=db.execute("SELECT value FROM settings WHERE key='web_timeout_minutes'").fetchone()
+    return int(row[0]) if row else 30
+
+def session_deadline(now,minutes):
+    return now+minutes*60 if minutes else 253402300799
+
+def session_cookie(response,request,token):
+    response.set_cookie('pv_session',token,max_age=34560000,httponly=True,samesite='strict',secure=request.url.scheme=='https')
+
+@app.post('/api/security/timeout')
+def change_web_timeout(data:dict,request:Request,u=Depends(require_admin)):
+    minutes=data.get('minutes')
+    if request.headers.get('x-photoview')!='timeout':raise HTTPException(403)
+    if type(minutes)!=int or not 0<=minutes<=525600:
+        raise HTTPException(400,'Enter a whole number of minutes from 0 to 525600.')
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        now=time.time()
+        if minutes!=web_timeout(db):
+            db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('web_timeout_minutes',?)",(str(minutes),))
+            db.execute('UPDATE web_sessions SET expires_at=? WHERE expires_at>?',(session_deadline(now,minutes),now))
+    audit(u['username'],'web_timeout_changed',str(minutes)+' minutes')
+    return dict(minutes=minutes)
+
+@app.post('/account/activity')
+def web_activity(request:Request,u=Depends(current_user)):
+    from fastapi.responses import JSONResponse
+    activity=request.headers.get('x-photoview')
+    token=request.cookies.get('pv_session')
+    if not token or activity not in ('active','idle'):raise HTTPException(403)
+    digest=sha256(token.encode()).hexdigest()
+    with connect() as db:
+        if activity=='active':db.execute('BEGIN IMMEDIATE')
+        now=time.time()
+        row=db.execute('SELECT expires_at FROM web_sessions WHERE token_hash=? AND expires_at>?',(digest,now)).fetchone()
+        if not row:raise HTTPException(401,'Session expired')
+        expires=row[0]
+        minutes=web_timeout(db)
+        if activity=='active' and minutes:
+            expires=session_deadline(now,minutes)
+            db.execute('UPDATE web_sessions SET expires_at=? WHERE token_hash=?',(expires,digest))
+    response=JSONResponse(dict(remaining=max(0,expires-now) if minutes else None),headers={'Cache-Control':'no-store'})
+    if activity=='active':session_cookie(response,request,token)
+    return response
+
+WEB_TIMEOUT_SCRIPT=r"""<script>(()=>{
+ let timer,tail,sending=false,queued=false,last=0;
+ async function check(active=false){
+   if(sending){queued=queued||active;return}
+   sending=true;clearTimeout(timer);
+   if(active){last=Date.now();clearTimeout(tail)}
+   let delay=5000;
+   try{
+     const r=await fetch('/account/activity',{method:'POST',headers:{'X-PhotoView':active?'active':'idle'},cache:'no-store',keepalive:active,signal:AbortSignal.timeout(8000)});
+     if(r.status===401){location.replace('/account/login');return}
+     if(r.ok){
+       const {remaining}=await r.json();
+       delay=remaining===null?60000:Math.min(60000,Math.max(250,remaining*1000+100));
+     }
+   }catch{}finally{
+     sending=false;
+     if(queued){queued=false;check(true)}else timer=setTimeout(()=>check(),delay);
+   }
+ }
+ function input(event){
+   if(!event.isTrusted||document.hidden)return;
+   if(Date.now()-last>=15000)check(true);
+   else{clearTimeout(tail);tail=setTimeout(()=>check(true),1200)}
+ }
+ for(const type of ['pointerdown','pointermove','keydown','wheel','touchstart'])document.addEventListener(type,input,{passive:true,capture:true});
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)check()});
+ window.addEventListener('pv-timeout-change',()=>check(true));
+ check();
+})()</script>"""
+
+def timeout_panel(minutes):
+    return """<h2>Webpage timeout</h2>
+<label for="pv-timeout">Sign out after inactivity (minutes)</label>
+<input id="pv-timeout" data-lpignore="true" type="number" min="0" max="525600" step="1" required style="width:105px" value="MINUTES">
+<span id="pv-timeout-state" role="status"></span>
+<p><small>Default 30 minutes. Enter 0 to stay signed in. Applies to all web users. HDMI playback continues.</small></p>
+<script>(()=>{
+ const field=document.getElementById('pv-timeout'),state=document.getElementById('pv-timeout-state');
+ let delay,saved=field.value;
+ async function save(){
+  clearTimeout(delay);
+  if(!field.checkValidity()){state.textContent='Enter whole minutes from 0 to 525600.';return}
+  if(field.disabled||field.value===saved)return;
+  field.disabled=true;state.textContent='Saving…';
+  try{
+   const r=await fetch('/api/security/timeout',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json','X-PhotoView':'timeout'},body:JSON.stringify({minutes:field.valueAsNumber})});
+   if(!r.ok)throw Error();
+   const data=await r.json();saved=field.value=String(data.minutes);
+   state.textContent=data.minutes?'Saved':'Saved · Automatic sign-out off';
+   window.dispatchEvent(new Event('pv-timeout-change'));
+  }catch{field.value=saved;state.textContent='Unable to save. Try again.'}
+  finally{field.disabled=false}
+ }
+ field.oninput=()=>{clearTimeout(delay);state.textContent='';delay=setTimeout(save,900)};
+ field.onchange=save;
+})()</script>""".replace('MINUTES',str(minutes))
 
 def can_manage_media(user):
     return user.get('role') in ('Admin','Photo manager')
@@ -863,9 +993,21 @@ def playback_tabs(settings,music):
 </script>'''
 
 
+def pi_space():
+    usage=shutil.disk_usage(MEDIA)
+    capacity=usage.used+usage.free
+    percent=round(100*usage.used/max(1,capacity))
+    return dict(percent=percent,free=f'{usage.free/1024**3:.1f} GB free',colour='#f87171' if percent>=90 else '#fbbf24' if percent>=80 else '#36bfa5')
+
+def space_header():
+    v=pi_space()
+    return f"""<div id="pi-space" style="min-width:190px;max-width:100%;font-size:13px;line-height:1.6">
+    <strong>Pi storage</strong> &nbsp; <span>{v['percent']}% used · {v['free']}</span>
+    <progress aria-label="Pi storage used" value="{v['percent']}" max="100" style="display:block;width:100%;height:10px;accent-color:{v['colour']}"></progress></div>"""
+
 def page(title,content,user):
     if LOW_MEMORY:
-        note='<p id="profile-mode-note" role="note">Pi 3 lightweight mode: photos display at up to 1280 × 720. Face scanning and HEIC/MOV conversion are disabled. Use JPEG photos and H.264 MP4 videos (720p recommended).</p>'
+        note='<p id="profile-mode-note" role="note">Light mode: Original quality uses more memory. Face scanning is disabled. Local uploads require JPEG, PNG, BMP or MP4. Google Drive can convert HEIC, HEIF and MOV files. Use JPEG photos and H.264 MP4 videos (720p recommended).</p>'
         content=content+note if title=='Playback' else note+content
     if can_manage_media(user):content+=AUTO_SAVE_SCRIPT+SETTINGS_AUTO_SAVE_SCRIPT
     username=user['username']
@@ -877,11 +1019,12 @@ def page(title,content,user):
     profile=f'<div class="account"><details class="account-menu"><summary class="avatar" aria-label="Account menu" title="Account menu">{escape(initials)}</summary><form method="post" action="/account/logout"><label>Website theme<select id="pv-theme"><option value="midnight">Midnight</option><option value="linen">Linen</option><option value="iris">Iris</option></select></label><a href="/profile" class="account-password-link" style="display:block;margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;text-align:center;text-decoration:none">Change password</a><button type="submit">Sign out</button></form></details><div><strong>{escape(username)}</strong>{email_line}<small class="account-role">{escape(user["role"])}</small></div></div>'
     account_css=""".account-menu{position:relative}.account-menu summary{cursor:pointer;list-style:none}.account-menu summary::-webkit-details-marker{display:none}.account-menu summary:hover,.account-menu[open] summary{background:#315f98}.account-menu form{position:absolute;top:100%;left:0;z-index:50;padding:5px;background:#252e3c;border:1px solid #53667a;border-radius:10px;box-shadow:0 8px 18px #0006}.account-menu button{white-space:nowrap}.account-menu button:hover{background:#394b63}header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}header h1{margin:5px 0 0;font-size:clamp(22px,3vw,32px)}.account{display:flex;align-items:center;gap:12px;margin-left:auto;max-width:100%;font-size:15px}.account div{min-width:0;overflow-wrap:anywhere}.account small{display:block;font-size:13px;line-height:1.5}.account .account-role{color:#91ceff;font-weight:600}.avatar{flex:none;width:46px;height:46px;border:1px solid #6098cf;background:#23446a;color:#e5f4ff;border-radius:50%;display:grid;place-items:center;font-size:17px;font-weight:700}@media(max-width:600px){header{gap:12px}.account{order:-1;width:100%;justify-content:flex-end}.avatar{width:38px;height:38px;font-size:15px}.account small{font-size:12px}}"""
 
+    content+=WEB_TIMEOUT_SCRIPT
     nav=navigation(title,user)
     if 'id="nav-pending"' in nav:content+=NAV_PENDING_SCRIPT
     grouping_script='''<script>(()=>{const root=document.querySelector("article"),children=[...root.children];let card=null;for(const node of children){if(node.matches("script"))continue;if(node.matches("h2,h3")){card=document.createElement("section");card.className="settings-card";root.insertBefore(card,node);card.append(node)}else if(!card){card=document.createElement("section");card.className="settings-card";root.insertBefore(card,node);card.append(node)}else card.append(node)}})()</script>'''
     ui_trace='''<script>document.addEventListener("click",e=>{const b=e.target.closest("button,input[type=submit],[role=button]");if(!b)return;const label=(b.getAttribute("aria-label")||b.innerText||b.value||b.id||b.tagName).replace(/\\s+/g," ").trim().slice(0,80);fetch("/api/ui-event",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({page:document.querySelector("h1")?.innerText||"Page",button:label}),keepalive:true}).catch(()=>{})},true)</script>'''
-    return f'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)} · PhotoView</title><style>*{{box-sizing:border-box}}body{{margin:0;background:#10141d;color:#edf2f8;font:16px system-ui}}header{{background:#191f2b;padding:20px 4vw}}header small,small{{color:#a7b6cb}}main{{padding:24px 4vw}}nav{{display:flex;gap:8px;flex-wrap:wrap}}nav a,button{{padding:10px 14px;border-radius:9px;background:#252e3c;color:#d7e4f5;text-decoration:none;border:0;cursor:pointer}}nav a.active{{background:#315f98;color:#fff;box-shadow:inset 0 -3px #72c4ff}}article{{margin-top:20px;padding:22px;background:#191f2b;border:1px solid #30394a;border-radius:14px}}.settings-card{{min-width:0;margin:0 0 16px;padding:18px 20px;background:#202735;border:1px solid #394456;border-radius:12px;box-shadow:0 3px 12px #0002}}.settings-card h2,.settings-card h3{{margin-top:0}}.settings-card>section{{margin:12px 0;padding:14px;background:#1a2230;border:1px solid #394456;border-radius:10px}}.settings-card table{{display:block;overflow-x:auto}}.status-ok{{color:#75dfa0}}.status-error{{color:#ff8d8d}}.status-unknown{{color:#c4cedd}}.pending-item{{margin:12px 0;padding:14px;background:#1a2230;border:1px solid #394456;border-radius:10px}}.media-entry{{position:relative;padding:7px 0}}.media-preview{{display:none;position:absolute;z-index:5;left:clamp(220px,32vw,460px);top:0;width:min(380px,calc(100vw - 48px));padding:8px;background:#10141d;border:1px solid #57677c;border-radius:8px;box-shadow:0 8px 25px #0009}}.media-entry:hover .media-preview,.media-entry:focus-within .media-preview{{display:block}}.media-preview img,.media-preview video{{display:block;width:100%;max-height:260px;object-fit:contain;background:#000}}.open-media{{display:inline-block;margin-left:10px}}.media-viewer{{display:block;width:min(100%,1200px);max-height:78vh;object-fit:contain;background:#080a0e;border-radius:10px}}.database-layout{{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(320px,.8fr);gap:18px;align-items:start}}.database-folders{{min-width:0}}.database-preview-panel{{position:sticky;top:18px;min-height:360px;padding:16px;background:#1a2230;border:1px solid #394456;border-radius:10px}}.database-preview-image{{display:block;width:100%;max-height:72vh;object-fit:contain;background:#080a0e;border-radius:8px;margin:10px 0}}.database-tools{{margin:0 0 14px;padding:10px;background:#1a2230;border:1px solid #394456;border-radius:9px}}.upload-drop{{margin:10px 0;padding:26px 18px;text-align:center;border:2px dashed #6683a3;border-radius:12px;background:#1a2230;color:#cbd9eb;cursor:pointer}}.upload-drop.upload-dragging{{border-color:#43b5ff;background:#18324a;color:#fff}}.folder-drop>summary{{padding:4px;border-radius:7px}}.folder-drop.drag-over>summary{{background:#285478;outline:2px dashed #78c9ff}}.media-entry[draggable=true]{{cursor:grab}}.media-entry[draggable=true]:active{{cursor:grabbing}}input,select{{font:inherit;padding:9px;border-radius:7px;border:1px solid #57677c;background:#10141d;color:white}}table{{border-collapse:collapse;width:100%}}td,th{{padding:8px;border-bottom:1px solid #30394a;text-align:left}}code{{color:#9fd3ff}}@media(max-width:760px){{main{{padding:16px 4vw}}article{{padding:14px}}.settings-card{{padding:14px}}.database-layout{{grid-template-columns:1fr}}.database-preview-panel{{position:static;min-height:220px}}.media-preview{{left:0;top:calc(100% + 4px);width:min(360px,calc(100vw - 48px))}}}}{account_css}{THEME_CSS}</style>{THEME_SCRIPT}</head><body><script>addEventListener("pageshow",e=>{{if(e.persisted)location.reload()}});document.addEventListener("click",e=>{{if(!e.target.closest(".account-menu"))document.querySelector(".account-menu")?.removeAttribute("open")}});document.addEventListener("keydown",e=>{{if(e.key==="Escape")document.querySelector(".account-menu")?.removeAttribute("open")}})</script><header><div><small class="mobile-brand">PhotoView</small><h1>{escape(title)}</h1></div>{profile}</header><main><nav>{nav}</nav><article>{content}{grouping_script}{ui_trace}</article></main></body></html>'''
+    return f'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)} · PhotoView</title><style>*{{box-sizing:border-box}}body{{margin:0;background:#10141d;color:#edf2f8;font:16px system-ui}}header{{background:#191f2b;padding:20px 4vw}}header small,small{{color:#a7b6cb}}main{{padding:24px 4vw}}nav{{display:flex;gap:8px;flex-wrap:wrap}}nav a,button{{padding:10px 14px;border-radius:9px;background:#252e3c;color:#d7e4f5;text-decoration:none;border:0;cursor:pointer}}nav a.active{{background:#315f98;color:#fff;box-shadow:inset 0 -3px #72c4ff}}article{{margin-top:20px;padding:22px;background:#191f2b;border:1px solid #30394a;border-radius:14px}}.settings-card{{min-width:0;margin:0 0 16px;padding:18px 20px;background:#202735;border:1px solid #394456;border-radius:12px;box-shadow:0 3px 12px #0002}}.settings-card h2,.settings-card h3{{margin-top:0}}.settings-card>section{{margin:12px 0;padding:14px;background:#1a2230;border:1px solid #394456;border-radius:10px}}.settings-card table{{display:block;overflow-x:auto}}.status-ok{{color:#75dfa0}}.status-error{{color:#ff8d8d}}.status-unknown{{color:#c4cedd}}.pending-item{{margin:12px 0;padding:14px;background:#1a2230;border:1px solid #394456;border-radius:10px}}.media-entry{{position:relative;padding:7px 0}}.media-preview{{display:none;position:absolute;z-index:5;left:clamp(220px,32vw,460px);top:0;width:min(380px,calc(100vw - 48px));padding:8px;background:#10141d;border:1px solid #57677c;border-radius:8px;box-shadow:0 8px 25px #0009}}.media-entry:hover .media-preview,.media-entry:focus-within .media-preview{{display:block}}.media-preview img,.media-preview video{{display:block;width:100%;max-height:260px;object-fit:contain;background:#000}}.open-media{{display:inline-block;margin-left:10px}}.media-viewer{{display:block;width:min(100%,1200px);max-height:78vh;object-fit:contain;background:#080a0e;border-radius:10px}}.database-layout{{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(320px,.8fr);gap:18px;align-items:start}}.database-folders{{min-width:0}}.database-preview-panel{{position:sticky;top:18px;min-height:360px;padding:16px;background:#1a2230;border:1px solid #394456;border-radius:10px}}.database-preview-image{{display:block;width:100%;max-height:72vh;object-fit:contain;background:#080a0e;border-radius:8px;margin:10px 0}}.database-tools{{margin:0 0 14px;padding:10px;background:#1a2230;border:1px solid #394456;border-radius:9px}}.upload-drop{{margin:10px 0;padding:26px 18px;text-align:center;border:2px dashed #6683a3;border-radius:12px;background:#1a2230;color:#cbd9eb;cursor:pointer}}.upload-drop.upload-dragging{{border-color:#43b5ff;background:#18324a;color:#fff}}.folder-drop>summary{{padding:4px;border-radius:7px}}.folder-drop.drag-over>summary{{background:#285478;outline:2px dashed #78c9ff}}.media-entry[draggable=true]{{cursor:grab}}.media-entry[draggable=true]:active{{cursor:grabbing}}input,select{{font:inherit;padding:9px;border-radius:7px;border:1px solid #57677c;background:#10141d;color:white}}table{{border-collapse:collapse;width:100%}}td,th{{padding:8px;border-bottom:1px solid #30394a;text-align:left}}code{{color:#9fd3ff}}@media(max-width:760px){{main{{padding:16px 4vw}}article{{padding:14px}}.settings-card{{padding:14px}}.database-layout{{grid-template-columns:1fr}}.database-preview-panel{{position:static;min-height:220px}}.media-preview{{left:0;top:calc(100% + 4px);width:min(360px,calc(100vw - 48px))}}}}{account_css}{THEME_CSS}</style>{THEME_SCRIPT}</head><body><script>addEventListener("pageshow",e=>{{if(e.persisted)location.reload()}});document.addEventListener("click",e=>{{if(!e.target.closest(".account-menu"))document.querySelector(".account-menu")?.removeAttribute("open")}});document.addEventListener("keydown",e=>{{if(e.key==="Escape")document.querySelector(".account-menu")?.removeAttribute("open")}})</script><header><div><small class="mobile-brand">PhotoView</small><h1>{escape(title)}</h1></div>{space_header() if can_manage_media(user) and not user.get('must_change') else ''}{profile}</header><main><nav>{nav}</nav><article>{content}{grouping_script}{ui_trace}</article></main></body></html>'''
 
 def upload_description(event):
         ok=event['action']=='upload_received'
@@ -1029,7 +1172,7 @@ def import_tabs(upload,usb=None,online=False,reviewer=None):
     if reviewer:
         queue=pending_queue(reviewer)
         title=f'Pending approval <span id="pending-count">{queue["count"]}</span>'
-        panel=f'''<h3>Pending approval</h3><p>Review photos and videos from uploads, email and local links.</p>
+        panel=f'''<h3>Pending approval</h3><p>Review photos and videos from uploads, email, Google Drive and local links.</p>
 <p id="review-status" role="status"></p><div id="pending-uploads" data-revision="{queue['revision']}">{queue['html']}</div>'''
         panels.insert(0,('pending',title,panel))
     tabs=''.join(f'<button type="button" role="tab" id="tab-{key}" aria-controls="import-{key}">{title}</button>' for key,title,_ in panels)
@@ -1338,6 +1481,7 @@ def playback_state():
     if row:
         try: default.update(json.loads(row['value']))
         except Exception: pass
+    default.setdefault('image_quality','standard' if LOW_MEMORY else 'original')
     default.setdefault('clock_background',True)
     default.setdefault('show_time',default.get('clock_format','off') in ('12','24'))
     default.setdefault('show_day',default.get('show_date') is True)
@@ -1421,6 +1565,59 @@ def timeline(items,cfg):
     if mode in ('added','oldest','newest'):
         items.sort(key=lambda i:keys.get(i['path'],0),reverse=mode!='oldest')
 
+def local_audio_modes():
+    with connect() as db:
+        return {k[12:]:v for k,v in db.execute("SELECT key,value FROM settings WHERE key GLOB 'video_audio:*'")}
+
+@app.post('/api/database/video-audio')
+def set_video_audio(data:dict,req:Request,u=Depends(require_media_manager)):
+    path=data.get('path')
+    mode=data.get('mode')
+    if req.headers.get('x-photoview')!='video-audio':raise HTTPException(403)
+    if mode not in ('default','play','mute'):raise HTTPException(400,'Unknown audio option.')
+    if not isinstance(path,str):raise HTTPException(400,'Choose a video.')
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        if path.startswith('youtube:'):
+            if not db.execute('UPDATE online_videos SET muted=? WHERE id=?',({'default':2,'play':0,'mute':1}[mode],path[8:])).rowcount:
+                raise HTTPException(404,'Saved link not found.')
+        else:
+            if editable_media(path).suffix.lower()!='.mp4':raise HTTPException(400,'Choose an MP4 video.')
+            if mode=='default':db.execute('DELETE FROM settings WHERE key=?',('video_audio:'+path,))
+            else:db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',('video_audio:'+path,mode))
+    audit(u['username'],'video_audio',path+' '+mode)
+    return dict(mode=mode)
+
+def audio_controls(path,mode,default_muted,editable):
+    muted=default_muted if mode=='default' else mode=='mute'
+    icon='🔇' if muted else '🔊'
+    if not editable:return '<small style="padding:6px">'+icon+(' Muted' if muted else ' Audio on')+'</small>'
+    options=''.join(f'<option value="{v}" {"selected" if mode==v else ""}>{label}</option>' for v,label in [('default','Default'),('play','Play audio'),('mute','Mute')])
+    return f'<div class="video-sound"><span aria-hidden="true">{icon}</span><select data-default="{int(default_muted)}" data-mode="{mode}" aria-label="Audio for {escape(path,quote=True)}">{options}</select></div>'
+
+AUDIO_CONTROLS_HTML="""<style>
+.video-sound{display:flex;gap:6px;align-items:center;padding:5px 9px;min-width:0;flex-wrap:wrap}
+.video-sound select{min-width:0;flex:1;padding:5px;font-size:13px;max-width:180px}
+.video-sound span{font-size:17px}
+.video-sound small{width:100%;color:var(--sub)}
+</style><script>
+document.addEventListener('change',async e=>{
+ const field=e.target.closest('.video-sound select');if(!field)return;
+ const box=field.parentElement,path=box.dataset.online||field.closest('[data-media-path]').dataset.mediaPath;
+ const msg=box.querySelector('small')||box.appendChild(document.createElement('small'));
+ msg.setAttribute('role','status');msg.textContent='Saving…';field.disabled=true;
+ try{
+  const r=await fetch('/api/database/video-audio',{method:'POST',headers:{'Content-Type':'application/json','X-PhotoView':'video-audio'},body:JSON.stringify({path,mode:field.value}),keepalive:true});
+  if(!r.ok)throw Error();
+  field.dataset.mode=field.value;
+  box.querySelector('span').textContent=(field.value==='default'?field.dataset.default==='1':field.value==='mute')?'🔇':'🔊';
+  msg.remove();
+  box.dispatchEvent(new CustomEvent('audio-saved',{detail:field.value}));
+ }catch{field.value=field.dataset.mode;msg.textContent='Could not save. Try again.'}
+ finally{field.disabled=false}
+});
+</script>"""
+
 def playback_items(include_seasonal=False):
     config,available=playback_state(); items=media_items_in_folders(config['folders'])
     if isinstance(config.get('items'),list):
@@ -1429,6 +1626,11 @@ def playback_items(include_seasonal=False):
         items.extend(online_video_items(selected_only=True))
         items,seasonal=seasonal_playback(items)
         config=dict(config,_seasonal=seasonal)
+    modes=local_audio_modes()
+    for item in items:
+        if item.get('kind')=='video':
+            mode=modes.get(item['path'],'default')
+            item['muted']=config['video_muted'] if mode=='default' else mode=='mute'
     if config.get('shuffle') and config.get('order_seed'):
         items=ordered_slides(items,config['order_seed'])
     elif not config.get('shuffle') and config.get('manual_order'):
@@ -3487,6 +3689,7 @@ async def edit_file_details(req:Request,u=Depends(require_media_manager)):
                 db.execute('UPDATE scan_queue SET path=? WHERE path=?',(new,path))
                 db.execute('UPDATE face_boxes SET path=? WHERE path=?',(new,path));db.execute('UPDATE photo_scans SET path=? WHERE path=?',(new,path))
                 if 'seasonal_media_moved' in globals():seasonal_media_moved(db,path,new)
+                db.execute("UPDATE OR REPLACE settings SET key=? WHERE key=?",('video_audio:'+new,'video_audio:'+path))
                 src.rename(target);moved=True
             machine=[r[0] for r in db.execute('SELECT name FROM machine_labels WHERE path=?',(path,)) if r[0] in tags]
             db.execute('DELETE FROM person_tags WHERE path=?',(path,))
@@ -4167,7 +4370,7 @@ def pending_queue(user,revision=''):
 
 @app.get('/api/submissions/pending-count')
 def sidebar_pending_count(u=Depends(require_media_manager)):
-    return dict(count=pending_count())
+    return dict(count=pending_count(),space=pi_space())
 
 @app.get('/api/submissions/pending')
 def pending_submissions(revision:str='',u=Depends(require_media_manager)):
@@ -4246,6 +4449,8 @@ document.getElementById('change-password').onsubmit=async function(e){
         config,_,current_items=playback_items(); selected=set(config['items']) if isinstance(config.get('items'),list) else None
         senders={safe_user_folder(x['sender']):x['sender'] for x in connect().execute('SELECT DISTINCT sender FROM submissions').fetchall()}
         user_folders=[name for name in sorted(senders) if (MEDIA/name).is_dir()]
+        audio_modes=local_audio_modes()
+        body+=AUDIO_CONTROLS_HTML
         ranks={item['path']:i+1 for i,item in enumerate(current_items)}
         face_labels={}
         with connect() as db:
@@ -4293,12 +4498,13 @@ document.addEventListener('DOMContentLoaded',()=>{
                 rank=ranks.get(rel,'')
                 order_field=f'<label class="slide-order"><span>Position</span><input class="slide-number" type="number" min="1" max="{len(ranks)}" value="{rank}" data-saved="{rank}" placeholder="Off" aria-label="Position of {escape(p.name,quote=True)}" {"" if rank else "disabled"}></label>' if can_manage_media(u) else ''
                 thumb='/api/database/thumbnail?path='+quote(rel,safe='')+'&amp;v='+revision
+                audio=audio_controls(rel,audio_modes.get(rel,'default'),config['video_muted'],can_manage_media(u)) if kind=='video' else ''
                 badge='<span>▶ Video</span>' if kind=='video' else ''
                 scan_badge=f'<div class="scan-label" style="font-size:12px;color:var(--sub);padding:5px 9px 0" data-rev="{revision}">Checking scan…</div>' if kind=='image' and u['role']=='Admin' else ''
                 label_text=escape(p.name,quote=True)
                 entries.append(f'''<li class="media-entry" data-rank="{rank}" data-names="{escape(json.dumps(face_labels.get(rel,[])),quote=True)}" data-bytes="{stamp.st_size}" data-preview-url="{url}" data-preview-kind="{kind}"{drag_attrs}>
 <a class="tile-photo" href="{viewer}" draggable="false" target="_blank" rel="noopener" aria-label="Preview {label_text}"><img src="{thumb}" alt="{label_text}" loading="lazy" decoding="async" draggable="false">{badge}</a>
-{picker}{scan_badge}<div class="tile-info"><small>{escape(', '.join(face_labels.get(rel,[])))}</small></div>
+{picker}{audio}{scan_badge}<div class="tile-info"><small>{escape(', '.join(face_labels.get(rel,[])))}</small></div>
 <div class="tile-tools">{order_field}{delete}</div></li>''')
             nested=''.join(folder_listing(child.name,child,False,top_name) for child in children)
             drop_path='__root__' if root_only else base.relative_to(MEDIA).as_posix()
@@ -4356,7 +4562,7 @@ document.getElementById('reshuffle-slides').onclick=async function(){
             body+='<section class="database-tools" id="new-folder-panel"><h3>New folder</h3><p><label>Location <select id="new-folder-owner">'+owner_options+'</select></label> <label>Folder name <input id="new-folder-name" required maxlength="64" placeholder="For example: Holiday 2026"></label> <button id="create-user-folder">Create folder</button> <span id="folder-result" role="status"></span></p></section>'
         online_folder=''
         if can_manage_media(u):
-            online_folder=('<details id="online-folder"><summary>Online videos · <span id="online-count">Saved links</span></summary>'
+            online_folder=('<details id="online-folder"><summary><svg aria-hidden="true" width="19" height="17" viewBox="0 0 24 20" style="vertical-align:middle;margin-right:7px;flex:none"><rect x="0" y="2" width="24" height="16" rx="5" fill="#ed3038"/><path d="M10 6L17 10L10 14Z" fill="white"/></svg>Online videos · <span id="online-count">Saved links</span></summary>'
                            +online_video_panel()+'</details>')
         body+='<div class="database-layout"><div class="database-folders" data-playlist="'+playlist_id(current_items)+'">'+online_folder+''.join(folder_listing(p.name,p) for p in folders)+'</div><aside id="database-preview" class="database-preview-panel"><h3>Image preview</h3><p>Hover over a thumbnail to see a larger preview.</p></aside></div><p><a href="/maintenance#backup">Create full backup</a></p>'
         if can_manage_media(u):
@@ -4941,7 +5147,7 @@ for(const folder of document.querySelectorAll('.folder-drop')){
         with connect() as db: cfg={x['key']:x['value'] for x in db.execute("SELECT key,value FROM settings WHERE key LIKE 'web_%'").fetchall()}
         http_on=cfg.get('web_http','1')=='1'; https_on=cfg.get('web_https','0')=='1'; cert=(CERTS/'fullchain.pem').exists(); key=(CERTS/'privkey.pem').exists()
         with connect() as db: events=db.execute("SELECT at,action,detail FROM audit WHERE action LIKE 'web_%' OR action LIKE '%certificate%' OR action='self_signed_certificate_created' ORDER BY id DESC LIMIT 10").fetchall()
-        body='<h2>Web access and TLS</h2><p>HTTP is available for local setup. HTTPS is recommended before using Google OAuth or sending credentials over a shared network.</p><label><input id="httpOn" type="checkbox" '+('checked' if http_on else '')+'> Enable HTTP (port 80)</label><br><label><input id="httpsOn" type="checkbox" '+('checked' if https_on else '')+'> Enable HTTPS (port 443)</label><p>Certificate: '+('Installed' if cert and key else 'Not installed')+'</p><button id="certgen">Generate local self-signed certificate</button> <button id="websave">Save web access settings</button><p id="tlsmsg"></p><h3>Upload certificate and private key</h3><input id="certfile" type="file" accept=".pem,.crt"><input id="keyfile" type="file" accept=".pem,.key"><button id="certupload">Upload certificate</button><p>A self-signed certificate encrypts traffic but browsers show a trust warning. For Google OAuth use a trusted certificate and a DNS hostname, not the Pi IP.</p><h3>HTTP / HTTPS activity and errors</h3><label>Show <select id="web-log-count"><option value="10" selected>Last 10 lines</option><option value="all">All lines</option></select></label><div id="weblog">'+(''.join(f'<p><small>{escape(format_timestamp(x["at"]))}</small> · <b>{escape(x["action"])}</b> · {escape(x["detail"])}</p>' for x in events) or '<p>No web access events recorded yet.</p>')+'</div><script>async function loadWebLog(){let all=document.querySelector("#web-log-count").value==="all",r=await fetch("/api/security/logs?all="+all),x=await r.json(),box=document.querySelector("#weblog");box.replaceChildren();if(!x.length){box.textContent="No web access events recorded yet.";return}for(let a of x){let p=document.createElement("p"),s=document.createElement("small"),b=document.createElement("b");s.textContent=a.at;b.textContent=a.action;p.append(s,document.createTextNode(" · "),b,document.createTextNode(" · "+a.detail));box.append(p)}}document.querySelector("#web-log-count").onchange=loadWebLog;document.querySelector("#certgen").onclick=async()=>{let r=await fetch("/api/security/certificate/self-signed",{method:"POST"}),x=await r.json();tlsmsg.textContent=r.ok?"Self-signed certificate created":"Certificate creation failed: "+x.detail;loadWebLog()};document.querySelector("#websave").onclick=async()=>{let r=await fetch("/api/security/protocols",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({http: httpOn.checked,https:httpsOn.checked})}),x=await r.json();tlsmsg.textContent=r.ok?"Web access settings applied; reload using the selected URL.":x.detail;loadWebLog()};document.querySelector("#certupload").onclick=async()=>{let c=certfile.files[0],k=keyfile.files[0];if(!c||!k){tlsmsg.textContent="Choose both certificate and private key";return}let f=new FormData();f.append("certificate",c);f.append("private_key",k);let r=await fetch("/api/security/certificate",{method:"POST",body:f}),x=await r.json();tlsmsg.textContent=r.ok?"Certificate installed":"Upload failed: "+x.detail;loadWebLog()}</script>'
+        body=timeout_panel(cfg.get('web_timeout_minutes','30'))+'<h2>Web access and TLS</h2><p>HTTP is available for local setup. HTTPS is recommended before using Google OAuth or sending credentials over a shared network.</p><label><input id="httpOn" type="checkbox" '+('checked' if http_on else '')+'> Enable HTTP (port 80)</label><br><label><input id="httpsOn" type="checkbox" '+('checked' if https_on else '')+'> Enable HTTPS (port 443)</label><p>Certificate: '+('Installed' if cert and key else 'Not installed')+'</p><button id="certgen">Generate local self-signed certificate</button> <button id="websave">Save web access settings</button><p id="tlsmsg"></p><h3>Upload certificate and private key</h3><input id="certfile" type="file" accept=".pem,.crt"><input id="keyfile" type="file" accept=".pem,.key"><button id="certupload">Upload certificate</button><p>A self-signed certificate encrypts traffic but browsers show a trust warning. For Google OAuth use a trusted certificate and a DNS hostname, not the Pi IP.</p><h3>HTTP / HTTPS activity and errors</h3><label>Show <select id="web-log-count"><option value="10" selected>Last 10 lines</option><option value="all">All lines</option></select></label><div id="weblog">'+(''.join(f'<p><small>{escape(format_timestamp(x["at"]))}</small> · <b>{escape(x["action"])}</b> · {escape(x["detail"])}</p>' for x in events) or '<p>No web access events recorded yet.</p>')+'</div><script>async function loadWebLog(){let all=document.querySelector("#web-log-count").value==="all",r=await fetch("/api/security/logs?all="+all),x=await r.json(),box=document.querySelector("#weblog");box.replaceChildren();if(!x.length){box.textContent="No web access events recorded yet.";return}for(let a of x){let p=document.createElement("p"),s=document.createElement("small"),b=document.createElement("b");s.textContent=a.at;b.textContent=a.action;p.append(s,document.createTextNode(" · "),b,document.createTextNode(" · "+a.detail));box.append(p)}}document.querySelector("#web-log-count").onchange=loadWebLog;document.querySelector("#certgen").onclick=async()=>{let r=await fetch("/api/security/certificate/self-signed",{method:"POST"}),x=await r.json();tlsmsg.textContent=r.ok?"Self-signed certificate created":"Certificate creation failed: "+x.detail;loadWebLog()};document.querySelector("#websave").onclick=async()=>{let r=await fetch("/api/security/protocols",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({http: httpOn.checked,https:httpsOn.checked})}),x=await r.json();tlsmsg.textContent=r.ok?"Web access settings applied; reload using the selected URL.":x.detail;loadWebLog()};document.querySelector("#certupload").onclick=async()=>{let c=certfile.files[0],k=keyfile.files[0];if(!c||!k){tlsmsg.textContent="Choose both certificate and private key";return}let f=new FormData();f.append("certificate",c);f.append("private_key",k);let r=await fetch("/api/security/certificate",{method:"POST",body:f}),x=await r.json();tlsmsg.textContent=r.ok?"Certificate installed":"Upload failed: "+x.detail;loadWebLog()}</script>'
     elif section=='time' and u['role']=='Admin':
         with connect() as db: cfg={x['key']:x['value'] for x in db.execute("SELECT key,value FROM settings WHERE key LIKE 'time_%'").fetchall()}
         with connect() as db: events=db.execute("SELECT at,action,detail FROM audit WHERE action LIKE 'time_%' ORDER BY id DESC LIMIT 10").fetchall()
@@ -4952,11 +5158,8 @@ for(const folder of document.querySelectorAll('.folder-drop')){
         dst_text='Daylight saving is active' if clock['dst'] else 'Daylight saving is not active'
         body='<h2>Clock status</h2><p><b>Current local time:</b> <time id="clock" data-time="'+escape(clock['local'].isoformat(),quote=True)+'">'+escape(clock['local'].strftime('%Y-%m-%d %H:%M:%S'))+'</time></p><p><b>Timezone:</b> '+escape(clock['timezone'])+' · '+dst_text+'</p><p><b>Synchronization:</b> '+sync_text+'</p><p><b>Current NTP server:</b> '+escape(clock['server'])+'</p><h3>Time settings</h3><p>Select NTP for automatic synchronization or Manual to set the clock yourself. Daylight saving follows the selected timezone automatically.</p><label>Time source <select id="time-mode"><option value="ntp" '+('selected' if mode=='ntp' else '')+'>Network time (NTP)</option><option value="manual" '+('selected' if mode=='manual' else '')+'>Manual</option></select></label><p><label>Timezone <select id="time-zone">'+zone_options+'</select></label></p><p><label>NTP server(s), separated by spaces or commas <input id="time-servers" style="width:min(520px,90vw)" value="'+escape(servers,quote=True)+'"></label><br><small>Leave blank to use the Pi’s configured default NTP sources.</small></p><p><label>Manual local date and time <input id="manual-time" type="datetime-local" step="1" value="'+local_value+'"></label></p><button id="apply-time">Apply time settings</button><p id="time-result"></p><h3>Recent time activity</h3><div id="time-log">'+(''.join(f'<p><small>{escape(format_timestamp(x["at"]))}</small> · <b>{escape(x["action"])}</b> · {escape(x["detail"])}</p>' for x in events) or '<p>No time changes recorded yet.</p>')+'</div><script>const tm=document.querySelector("#time-mode"),ms=document.querySelector("#manual-time"),ns=document.querySelector("#time-servers");function updateTimeInputs(){ms.disabled=tm.value!=="manual";ns.disabled=tm.value!=="ntp"}tm.onchange=updateTimeInputs;updateTimeInputs();document.querySelector("#apply-time").onclick=async()=>{let b=document.querySelector("#apply-time"),out=document.querySelector("#time-result");b.disabled=true;out.textContent="Applying time settings…";try{let r=await fetch("/api/time/apply",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode:tm.value,timezone:document.querySelector("#time-zone").value,ntp_servers:ns.value,manual_time:ms.value})}),t=await r.text(),x;try{x=JSON.parse(t)}catch(e){throw Error("PhotoView returned a non-JSON response (HTTP "+r.status+").")};if(!r.ok)throw Error(x.detail||"Time settings failed");out.textContent=x.message;setTimeout(()=>location.reload(),1200)}catch(e){out.textContent=e.message}finally{b.disabled=false}};let base=new Date(document.querySelector("#clock").dataset.time),started=Date.now();setInterval(()=>{let d=new Date(base.getTime()+Date.now()-started);document.querySelector("#clock").textContent=d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")+" "+String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0")+":"+String(d.getSeconds()).padStart(2,"0")},1000)</script>'
     elif section=='status':
-        with connect() as db: row=db.execute("SELECT value FROM settings WHERE key='log_level'").fetchone()
-        level=row['value'] if row else 'INFO'
-        options=''.join(f'<option value="{x}" {"selected" if x==level else ""}>{x}</option>' for x in ('INFO','DEBUG','TRACE'))
         usage=shutil.disk_usage(ROOT)
-        body='<h2>System health</h2><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:24px;flex-wrap:wrap"><div><p>Health, storage and service status.</p>'+f'<p>Disk free: {usage.free//(1024**3)} GB of {usage.total//(1024**3)} GB</p>'+'</div><div>'+f'<p>App version: {BUILD_VERSION}</p><p>System service: <code>photoview.service</code></p><p>Media path: <code>{escape(str(MEDIA))}</code></p>'+'</div></div><h2>Activity log</h2><p>INFO records important changes. DEBUG also records web requests, response codes, and duration. TRACE adds each button press for every signed-in user. Passwords, request bodies, and form values are never recorded.</p><label>Log level <select id="loglevel">'+options+'</select></label> <button id="savelevel">Save level</button> <span id="levelresult"></span> <a href="/api/log-download">Download activity log (CSV)</a><h3>Recent activity</h3><label>Show <select id="activity-count"><option value="false">Latest 20</option><option value="true">All entries</option></select></label><div id="activitylog"></div><script>document.querySelector("#savelevel").onclick=async()=>{let r=await fetch("/api/log-level",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({level:document.querySelector("#loglevel").value})}),x=await r.json();document.querySelector("#levelresult").textContent=r.ok?"Saved: "+x.level+" logging is active.":(x.detail||"Could not save level")};async function loadActivity(){let all=document.querySelector("#activity-count").value==="true",r=await fetch("/api/activity/logs?all="+all+"&category="+encodeURIComponent(document.getElementById("log-filter-category").value)),x=await r.json(),box=document.querySelector("#activitylog");box.replaceChildren();let t=document.createElement("table");for(let a of window.filterPhotoViewLogRows(x)){let tr=document.createElement("tr");for(let v of [a.at,a.actor,a.action,a.detail]){let td=document.createElement("td");td.textContent=v;tr.append(td)}t.append(tr)}box.append(t)}document.querySelector("#activity-count").onchange=loadActivity;loadActivity();setInterval(()=>{if(!document.hidden)loadActivity()},5000);</script>'
+        body='<h2>System health</h2><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:24px;flex-wrap:wrap"><div><p>Health, storage and service status.</p>'+f'<p>Disk free: {usage.free//(1024**3)} GB of {usage.total//(1024**3)} GB</p>'+'</div><div>'+f'<p>App version: {BUILD_VERSION}</p><p>System service: <code>photoview.service</code></p><p>Media path: <code>{escape(str(MEDIA))}</code></p>'+'</div></div><h2>Activity log</h2>'+LOG_OPTIONS_HTML+'<a href="/api/log-download">Download activity log (CSV)</a><h3>Recent activity</h3><label>Show <select id="activity-count"><option value="false">Latest 20</option><option value="true">All entries</option></select></label><div id="activitylog"></div><script>async function loadActivity(){let all=document.querySelector("#activity-count").value==="true",r=await fetch("/api/activity/logs?all="+all+"&category="+encodeURIComponent(document.getElementById("log-filter-category").value)),x=await r.json(),box=document.querySelector("#activitylog");box.replaceChildren();let t=document.createElement("table");for(let a of window.filterPhotoViewLogRows(x)){let tr=document.createElement("tr");for(let v of [a.at,a.actor,a.action,a.detail]){let td=document.createElement("td");td.textContent=v;tr.append(td)}t.append(tr)}box.append(t)}document.querySelector("#activity-count").onchange=loadActivity;loadActivity();setInterval(()=>{if(!document.hidden)loadActivity()},5000);</script>'
         mail_state,mail_message=mailbox_status()
         body=body.replace('<p>Health, storage and service status.</p>','<p>Health, storage and service status.</p><p class="status-'+mail_state+'"><b>'+('✓ Email inbox connected' if mail_state=='ok' else '✕ Email inbox check failed' if mail_state=='error' else '○ Email inbox not checked')+'</b> · '+escape(mail_message)+'</p>')
     elif section=='playback' and not can_manage_media(u):
@@ -5003,8 +5206,14 @@ for(const folder of document.querySelectorAll('.folder-drop')){
 <label>Slide duration (seconds)<input id="interval" type="number" min="3" max="86400" value="{int(config['interval'])}"></label>
 <label>Transition<select id="transition">{effects}</select></label></div>
 <div class="play-checks"><label><input type="checkbox" id="show-year" {"checked" if config.get("show_year") else ""}> Show year on each slide</label>
-<label><input id="video-muted" type="checkbox" {"checked" if config['video_muted'] else ""}> Mute videos in preview and playback</label></div>
+<label><input id="video-muted" type="checkbox" {"checked" if config['video_muted'] else ""}> Mute videos set to Default in preview and playback</label></div>
 <small>Photo dates use the camera timestamp, then the filename or file date. Recently added uses the import date when available.</small></div>
+<div class="play-group"><h3>Image quality</h3>
+<label>Playback and preview <select id="image-quality">
+<option value="standard" {"selected" if config["image_quality"]=="standard" else ""}>Standard · 720p · JPEG 85</option>
+<option value="high" {"selected" if config["image_quality"]=="high" else ""}>High · 1080p · JPEG 95</option>
+<option value="original" {"selected" if config["image_quality"]=="original" else ""}>Original · Full resolution</option>
+</select></label></div>
 <div class="play-group"><h3>HDMI time and date</h3>
 <div class="time-grid"><div><div class="play-row">
 <label>Time format<select id="hdmi-clock">{clock_options}</select></label>
@@ -5034,7 +5243,7 @@ for(const folder of document.querySelectorAll('.folder-drop')){
         config,_,_=playback_items()
         metadata_labels={'all':'All available metadata','filename':'File name','capture':'Capture date','dimensions':'Dimensions','camera':'Camera','lens':'Lens','exposure':'Exposure details','gps':'GPS location','file_size':'File size','duration':'Video duration','video_codec':'Video codec','frame_rate':'Frame rate'}
         overlay_controls=''.join(f'<label style="display:inline-block;margin:4px 10px 4px 0"><input class="overlay-field" type="checkbox" value="{key}" {"checked" if key in config["overlay_fields"] else ""} {"disabled" if u["role"]!="Admin" else ""}>{label}</label>' for key,label in metadata_labels.items())
-        body='<h2>Display preview</h2><p>Follow the Pi display or browse without changing HDMI playback.</p><p><strong class="status-ok" id="live-label">Connecting to HDMI…</strong> <button id="follow-hdmi" hidden>Return to live</button></p><div style="width:min(100%,1000px);aspect-ratio:16/9;background:#080b12;border:1px solid #394456;border-radius:12px;position:relative;overflow:hidden;display:grid;place-items:center"><img id="slide-a" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .8s"><img id="slide-b" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .8s"><video id="preview-video" controls playsinline style="display:none;position:absolute;inset:0;z-index:3;width:100%;height:100%;min-width:0;min-height:0;object-fit:contain;object-position:center;background:#080b12"></video><p id="preview-empty" style="position:relative;color:#a7b6cb">Loading the selected media…</p></div><p id="preview-caption"></p><button id="prev-slide">Previous</button> <button id="toggle-play">Pause</button> <button id="next-slide">Next</button> <button id="remove-slide" '+('' if can_manage_media(u) else 'disabled title="Admin access required"')+'>Remove from playlist</button> <button id="reload-playlist">Refresh playlist</button><p id="preview-status" role="status"></p><p><a href="/playback">Open Playback settings</a></p><script>(()=>{let items=[],cfg={},index=-1,playing=true,active=0,timer=null;const a=document.querySelector("#slide-a"),b=document.querySelector("#slide-b"),v=document.querySelector("#preview-video"),empty=document.querySelector("#preview-empty"),caption=document.querySelector("#preview-caption"),status=document.querySelector("#preview-status");const canRemoveNormal=!document.getElementById("remove-slide").disabled;let live=true,slide="",busy=false,playlist="",wantedTime=0; const follow=document.getElementById("follow-hdmi"),indicator=document.getElementById("live-label"); ONLINE_PREVIEW_CODE function mode(on){  if(on)onlinePreview.clear();if(!on)window.celebrate(null);live=on;slide="";stopTimer();  follow.hidden=on;indicator.textContent=on?"Connecting to HDMI…":"Browsing independently";  v.controls=!on;  if(on){playing=true;document.querySelector("#toggle-play").textContent="Pause";syncDisplay()} } for(const id of ["next-slide","prev-slide","toggle-play"])document.getElementById(id).addEventListener("click",()=>mode(false),true); picker.addEventListener("change",()=>mode(false),true); follow.onclick=()=>mode(true); async function syncDisplay(){  if(!live||busy||document.hidden)return;  busy=true;  try{  const start=performance.now(),r=await fetch("/api/playback/now",{cache:"no-store"});  if(r.status===401){location.replace("/account/login");return}  if(!r.ok)throw Error();  const state=await r.json();  if(!live)return;  if(!state.live||!state.online)onlinePreview.clear();if(!state.live){window.celebrate(null);indicator.textContent="Waiting for HDMI…";return}  if(state.birthday){v.pause();window.celebrate(state.birthday,false);caption.textContent=state.birthday.edition?"News · "+state.birthday.edition:(state.birthday.kind==="anniversary"?"Happy Anniversary ":state.birthday.kind==="other"?"Celebrating ":"Happy Birthday ")+state.birthday.name+"!";indicator.textContent="● Live on HDMI";slide="";index=-1;return}window.celebrate(null);if(state.playlist!==playlist){await load();return}  if(!state.path){indicator.textContent="No media on HDMI";return}  if(state.online){slide="";index=items.findIndex(x=>x.path===state.path);picker.value=String(index);onlinePreview.showVideo({...state.online,slide:state.slide},true);indicator.textContent="Online video on HDMI";return}  const n=items.findIndex(x=>x.path===state.path);  if(n<0){indicator.textContent="Updating playlist…";return}  indicator.textContent="● Live on HDMI"+(state.year?" · "+state.year:"");  wantedTime=(state.position||0)+(performance.now()-start)/2000;  if(state.slide!==slide||n!==index){   slide=state.slide;show(n,state.effect);  }else if(state.position!==null&&v.readyState>=1&&Math.abs(v.currentTime-wantedTime)>.65){   v.currentTime=wantedTime;  }  }catch{onlinePreview.clear();indicator.textContent="Reconnecting to HDMI…"}finally{busy=false} } v.addEventListener("loadedmetadata",()=>{if(live&&wantedTime>0)v.currentTime=wantedTime}); document.addEventListener("visibilitychange",syncDisplay); setInterval(syncDisplay,500); function stopTimer(){if(timer){clearTimeout(timer);timer=null}}function url(item){return "/api/playback/media?path="+encodeURIComponent(item.path)}function nextIndex(dir=1){if(cfg.shuffle&&!cfg.order_seed&&dir===1&&items.length>1){let n;do{n=Math.floor(Math.random()*items.length)}while(n===index);return n}return (index+dir+items.length)%items.length}function show(n,effect){onlinePreview.clear();if(!items.length){empty.style.display="block";empty.textContent="No approved media in the selected folders. Add or approve items, then adjust Playback settings.";caption.textContent="";status.textContent="No playable items";return}index=(n+items.length)%items.length;let item=items[index];empty.style.display="none";caption.textContent=(index+1)+" / "+items.length+" · "+item.name+" · "+item.folder;stopTimer();v.onended=null;v.onerror=null;if(item.kind==="youtube"){onlinePreview.showVideo(item,false);return}if(item.kind==="video"){a.style.opacity="0";b.style.opacity="0";v.parentElement.classList.add("has-video");v.style.display="block";v.controls=!live;v.muted=live||cfg.video_muted;v.src=url(item);v.load();if(playing)v.play().catch(()=>status.textContent="Press Play to start this video in the browser.");v.onended=()=>{if(!live&&playing)show(nextIndex())};v.onerror=()=>{status.textContent="Cannot play this MP4. Try H.264 with AAC audio.";if(playing)setTimeout(()=>{if(!live&&playing&&v.error)show(nextIndex())},2500)};status.textContent="Video · plays to end";return}v.pause();v.removeAttribute("src");v.load();v.parentElement.classList.remove("has-video");v.style.display="none";let incoming=active===0?b:a,outgoing=active===0?a:b;incoming.onload=()=>{if(items[index]!==item)return;window.changePhoto(incoming,outgoing,effect||cfg.transition);active=active===0?1:0;status.textContent=cfg.transition==="overlap"?"Image crossfade / overlap":"Image preview"};incoming.onerror=()=>{status.textContent="Could not load "+item.name};incoming.src=url(item);if(!live&&playing)timer=setTimeout(()=>show(nextIndex()),Math.max(3,Number(cfg.interval)||15)*1000)}async function load(){onlinePreview.clear();stopTimer();status.textContent="Loading playlist…";try{let r=await fetch("/api/playback/items"),x=await r.json();if(!r.ok)throw Error(x.detail||"Could not load media");items=x.items;picker.replaceChildren();items.forEach((it,i)=>picker.add(new Option(it.name,String(i))));cfg=x.settings;const seasonal=cfg._seasonal?.mode;document.getElementById("remove-slide").disabled=!canRemoveNormal||(seasonal&&seasonal!=="normal");document.getElementById("remove-slide").title=seasonal&&seasonal!=="normal"?"Edit seasonal selections in Events; normal playback remains saved separately.":"Remove from normal playlist";index=-1;active=0;if(!items.length){playlist=x.playlist;v.pause();v.parentElement.classList.remove("has-video");v.style.display="none";a.style.opacity=b.style.opacity="0";show(0);return}if(live){playlist=x.playlist;slide="";setTimeout(syncDisplay,0);return}show(0);status.textContent=items.length+" playable item(s) · "+(cfg.shuffle?"shuffle":"in order")+" · "+cfg.interval+" second slides"}catch(e){empty.style.display="block";empty.textContent=e.message;status.textContent=e.message}}document.querySelector("#next-slide").onclick=()=>{if(items.length)show(nextIndex())};document.querySelector("#prev-slide").onclick=()=>{if(items.length)show(nextIndex(-1))};document.querySelector("#toggle-play").onclick=()=>{playing=!playing;document.querySelector("#toggle-play").textContent=playing?"Pause":"Play";if(playing){if(v.style.display==="block")v.play().catch(()=>{});else if(items.length)timer=setTimeout(()=>show(nextIndex()),Math.max(3,Number(cfg.interval)||15)*1000)}else{stopTimer();v.pause()}};document.querySelector("#remove-slide").onclick=async()=>{if(index<0||!items[index])return;let removed=items[index],remaining=items.filter((it,i)=>i!==index&&it.kind!=="youtube"),settings={...cfg,items:remaining.map(x=>x.path)};status.textContent="Removing "+removed.name+" from playlist…";try{let r=await fetch("/api/playback/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(settings)}),x=await r.json();if(!r.ok)throw Error(x.detail||"Could not update playlist");status.textContent=removed.name+" removed from the playlist. The database file is unchanged.";await load()}catch(e){status.textContent=e.message}};document.querySelector("#reload-playlist").onclick=load;load()})()</script>'
+        body='<h2>Display preview</h2><p>Follow the Pi display or browse without changing HDMI playback.</p><p><strong class="status-ok" id="live-label">Connecting to HDMI…</strong> <button id="follow-hdmi" hidden>Return to live</button></p><div style="width:min(100%,1000px);aspect-ratio:16/9;background:#080b12;border:1px solid #394456;border-radius:12px;position:relative;overflow:hidden;display:grid;place-items:center"><img id="slide-a" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .8s"><img id="slide-b" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .8s"><video id="preview-video" controls playsinline style="display:none;position:absolute;inset:0;z-index:3;width:100%;height:100%;min-width:0;min-height:0;object-fit:contain;object-position:center;background:#080b12"></video><p id="preview-empty" style="position:relative;color:#a7b6cb">Loading the selected media…</p></div><p id="preview-caption"></p><button id="prev-slide">Previous</button> <button id="toggle-play">Pause</button> <button id="next-slide">Next</button> <button id="remove-slide" '+('' if can_manage_media(u) else 'disabled title="Admin access required"')+'>Remove from playlist</button> <button id="reload-playlist">Refresh playlist</button><p id="preview-status" role="status"></p><p><a href="/playback">Open Playback settings</a></p><script>(()=>{let items=[],cfg={},index=-1,playing=true,active=0,timer=null;const a=document.querySelector("#slide-a"),b=document.querySelector("#slide-b"),v=document.querySelector("#preview-video"),empty=document.querySelector("#preview-empty"),caption=document.querySelector("#preview-caption"),status=document.querySelector("#preview-status");const canRemoveNormal=!document.getElementById("remove-slide").disabled;let live=true,slide="",busy=false,playlist="",wantedTime=0; const follow=document.getElementById("follow-hdmi"),indicator=document.getElementById("live-label"); ONLINE_PREVIEW_CODE function mode(on){  if(on)onlinePreview.clear();if(!on)window.celebrate(null);live=on;slide="";stopTimer();  follow.hidden=on;indicator.textContent=on?"Connecting to HDMI…":"Browsing independently";  v.controls=!on;  if(on){playing=true;document.querySelector("#toggle-play").textContent="Pause";syncDisplay()} } for(const id of ["next-slide","prev-slide","toggle-play"])document.getElementById(id).addEventListener("click",()=>mode(false),true); picker.addEventListener("change",()=>mode(false),true); follow.onclick=()=>mode(true); async function syncDisplay(){  if(!live||busy||document.hidden)return;  busy=true;  try{  const start=performance.now(),r=await fetch("/api/playback/now",{cache:"no-store"});  if(r.status===401){location.replace("/account/login");return}  if(!r.ok)throw Error();  const state=await r.json();  if(!live)return;  if(!state.live||!state.online)onlinePreview.clear();if(!state.live){window.celebrate(null);indicator.textContent="Waiting for HDMI…";return}  if(state.birthday){v.pause();window.celebrate(state.birthday,false);caption.textContent=state.birthday.edition?"News · "+state.birthday.edition:(state.birthday.kind==="anniversary"?"Happy Anniversary ":state.birthday.kind==="other"?"Celebrating ":"Happy Birthday ")+state.birthday.name+"!";indicator.textContent="● Live on HDMI";slide="";index=-1;return}window.celebrate(null);if(state.playlist!==playlist){await load();return}  if(!state.path){indicator.textContent="No media on HDMI";return}  if(state.online){slide="";index=items.findIndex(x=>x.path===state.path);picker.value=String(index);onlinePreview.showVideo({...state.online,slide:state.slide},true);indicator.textContent="Online video on HDMI";return}  const n=items.findIndex(x=>x.path===state.path);  if(n<0){indicator.textContent="Updating playlist…";return}  indicator.textContent="● Live on HDMI"+(state.year?" · "+state.year:"");  wantedTime=(state.position||0)+(performance.now()-start)/2000;  if(state.slide!==slide||n!==index){   slide=state.slide;show(n,state.effect);  }else if(state.position!==null&&v.readyState>=1&&Math.abs(v.currentTime-wantedTime)>.65){   v.currentTime=wantedTime;  }  }catch{onlinePreview.clear();indicator.textContent="Reconnecting to HDMI…"}finally{busy=false} } v.addEventListener("loadedmetadata",()=>{if(live&&wantedTime>0)v.currentTime=wantedTime}); document.addEventListener("visibilitychange",syncDisplay); setInterval(syncDisplay,500); function stopTimer(){if(timer){clearTimeout(timer);timer=null}}function url(item){return "/api/playback/media?path="+encodeURIComponent(item.path)+"&quality="+cfg.image_quality}function nextIndex(dir=1){if(cfg.shuffle&&!cfg.order_seed&&dir===1&&items.length>1){let n;do{n=Math.floor(Math.random()*items.length)}while(n===index);return n}return (index+dir+items.length)%items.length}function show(n,effect){onlinePreview.clear();if(!items.length){empty.style.display="block";empty.textContent="No approved media in the selected folders. Add or approve items, then adjust Playback settings.";caption.textContent="";status.textContent="No playable items";return}index=(n+items.length)%items.length;let item=items[index];empty.style.display="none";caption.textContent=(index+1)+" / "+items.length+" · "+item.name+" · "+item.folder;stopTimer();v.onended=null;v.onerror=null;if(item.kind==="youtube"){onlinePreview.showVideo(item,false);return}if(item.kind==="video"){a.style.opacity="0";b.style.opacity="0";v.parentElement.classList.add("has-video");v.style.display="block";v.controls=!live;v.muted=live||(item.muted??cfg.video_muted);v.src=url(item);v.load();if(playing)v.play().catch(()=>status.textContent="Press Play to start this video in the browser.");v.onended=()=>{if(!live&&playing)show(nextIndex())};v.onerror=()=>{status.textContent="Cannot play this MP4. Try H.264 with AAC audio.";if(playing)setTimeout(()=>{if(!live&&playing&&v.error)show(nextIndex())},2500)};status.textContent="Video · plays to end";return}v.pause();v.removeAttribute("src");v.load();v.parentElement.classList.remove("has-video");v.style.display="none";let incoming=active===0?b:a,outgoing=active===0?a:b;incoming.onload=()=>{if(items[index]!==item)return;window.changePhoto(incoming,outgoing,effect||cfg.transition);active=active===0?1:0;status.textContent=cfg.transition==="overlap"?"Image crossfade / overlap":"Image preview"};incoming.onerror=()=>{status.textContent="Could not load "+item.name};incoming.src=url(item);if(!live&&playing)timer=setTimeout(()=>show(nextIndex()),Math.max(3,Number(cfg.interval)||15)*1000)}async function load(){onlinePreview.clear();stopTimer();status.textContent="Loading playlist…";try{let r=await fetch("/api/playback/items"),x=await r.json();if(!r.ok)throw Error(x.detail||"Could not load media");items=x.items;picker.replaceChildren();items.forEach((it,i)=>picker.add(new Option(it.name,String(i))));cfg=x.settings;const seasonal=cfg._seasonal?.mode;document.getElementById("remove-slide").disabled=!canRemoveNormal||(seasonal&&seasonal!=="normal");document.getElementById("remove-slide").title=seasonal&&seasonal!=="normal"?"Edit seasonal selections in Events; normal playback remains saved separately.":"Remove from normal playlist";index=-1;active=0;if(!items.length){playlist=x.playlist;v.pause();v.parentElement.classList.remove("has-video");v.style.display="none";a.style.opacity=b.style.opacity="0";show(0);return}if(live){playlist=x.playlist;slide="";setTimeout(syncDisplay,0);return}show(0);status.textContent=items.length+" playable item(s) · "+(cfg.shuffle?"shuffle":"in order")+" · "+cfg.interval+" second slides"}catch(e){empty.style.display="block";empty.textContent=e.message;status.textContent=e.message}}document.querySelector("#next-slide").onclick=()=>{if(items.length)show(nextIndex())};document.querySelector("#prev-slide").onclick=()=>{if(items.length)show(nextIndex(-1))};document.querySelector("#toggle-play").onclick=()=>{playing=!playing;document.querySelector("#toggle-play").textContent=playing?"Pause":"Play";if(playing){if(v.style.display==="block")v.play().catch(()=>{});else if(items.length)timer=setTimeout(()=>show(nextIndex()),Math.max(3,Number(cfg.interval)||15)*1000)}else{stopTimer();v.pause()}};document.querySelector("#remove-slide").onclick=async()=>{if(index<0||!items[index])return;let removed=items[index],remaining=items.filter((it,i)=>i!==index&&it.kind!=="youtube"),settings={...cfg,items:remaining.map(x=>x.path)};status.textContent="Removing "+removed.name+" from playlist…";try{let r=await fetch("/api/playback/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(settings)}),x=await r.json();if(!r.ok)throw Error(x.detail||"Could not update playlist");status.textContent=removed.name+" removed from the playlist. The database file is unchanged.";await load()}catch(e){status.textContent=e.message}};document.querySelector("#reload-playlist").onclick=load;load()})()</script>'
         body=body.replace('<p id="preview-caption"></p>','<p id="preview-caption"></p><label>Jump to item <select id="pick-item"><option>Loading…</option></select></label>')
         body=body.replace('const a=document.querySelector("#slide-a")','const picker=document.querySelector("#pick-item"),a=document.querySelector("#slide-a")')
         body=body.replace('index=(n+items.length)%items.length;let item=items[index]','index=(n+items.length)%items.length;picker.value=String(index);let item=items[index]')
@@ -5087,7 +5296,7 @@ def playlist_id(items):
     return sha256(json.dumps([x['path'] for x in items]).encode()).hexdigest()[:16]
 
 def live_playlist_id(items,config):
-    ident=playlist_id(items)
+    ident=playlist_id(items)+'-'+config.get('image_quality','standard')
     seasonal=config.get('_seasonal',{})
     if seasonal.get('mode') in ('mix','takeover'):
         ident+='-'+sha256(json.dumps(seasonal,sort_keys=True).encode()).hexdigest()[:10]
@@ -5119,8 +5328,16 @@ def display_player():
     return HTMLResponse('''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PhotoView display</title><style>*{box-sizing:border-box;cursor:none!important}html,body{margin:0;width:100%;height:100%;background:#000;color:#fff;overflow:hidden;font:16px system-ui}.stage{width:100vw;height:100vh;display:grid;place-items:center;position:relative}.stage img,.stage video{width:100%;height:100%;object-fit:contain;position:absolute;inset:0}.stage img{opacity:0;transition:opacity .8s}.message{position:relative;padding:18px;background:#111c;border-radius:12px}</style></head><body><div id="clock-panel" hidden style="position:fixed;right:3vw;top:4vh;z-index:19;background:#080f19bf;color:white;padding:.18em .52em;border-radius:.3em;font:600 clamp(18px,2.6vw,68px)/1.3 system-ui;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right"><time id="clock-badge" hidden></time><div id="date-line" hidden style="font-weight:500"></div></div><div id="year-badge" hidden style="position:fixed;right:3vw;bottom:4vh;z-index:12;background:#080f19bf;color:white;padding:.18em .52em;border-radius:.3em;font:600 clamp(22px,3vw,72px)/1.3 system-ui"></div><aside id="startup-ip" hidden style="position:fixed;z-index:200;top:4vh;left:3vw;max-width:92vw;overflow-wrap:anywhere;background:#08111df2;border:1px solid #ffffff30;border-radius:16px;padding:1em 1.25em;color:#fff;font:500 clamp(16px,1.6vw,44px)/1.6 system-ui;box-shadow:0 8px 32px #0005;pointer-events:none"><b id="startup-build" style="color:#81e6d5"></b><div id="startup-host"></div><div id="startup-addresses"></div></aside>''' + PHOTO_EFFECTS + BIRTHDAY_VIEW + '''<main class="stage"><img id="first" alt=""><img id="second" alt=""><video id="movie" playsinline></video><div id="message" class="message">Waiting for PhotoView media…</div></main><script>(()=>{let items=[],normalItems=[],cfg={},at=-1,layer=0,timer=null;const imgs=[document.querySelector('#first'),document.querySelector('#second')],movie=document.querySelector('#movie'),message=document.querySelector('#message');const song=new Audio();
 ''' + DISPLAY_DIAGNOSTICS_JS + '''
 let music={},remaining=[],current='',signature='',blocked=false,retrySong;
+function localVideoSound(){
+ if(movie.paused||movie.style.display==='none')return;
+ const noTrack=movie.audioTracks?movie.audioTracks.length===0:movie.currentTime>0.8&&movie.webkitAudioDecodedByteCount===0;
+ const audible=!movie.muted&&movie.volume>0&&!noTrack;
+ if(audible!==blocked){blocked=audible;syncSong()}
+}
+movie.addEventListener('timeupdate',localVideoSound);
+movie.addEventListener('volumechange',localVideoSound);
 function syncSong(){
- if(blocked||!music.enabled||!items.length||!music.tracks.length){song.pause();return}
+ if(blocked||!music.enabled||(!items.length&&!onlineVideo.snapshot())||!music.tracks.length){song.pause();return}
  if(!current){advanceSong();return}
  if(song.paused&&!song.ended&&!song.error)song.play().catch(()=>{});
 }
@@ -5308,7 +5525,7 @@ function next(){
   at=slot;
  }
  window.celebrate(null);
- if(!items.length){message.textContent='No approved media in selected Playback folders';message.style.display='block';return}if(!birthday)at=cfg.shuffle&&!cfg.order_seed&&items.length>1?Math.floor(Math.random()*items.length):(at+1)%items.length;let item=items[at],url='/api/display/media?path='+encodeURIComponent(item.path);message.style.display='none';if(timer){clearTimeout(timer);timer=null}movie.onplaying=null;movie.onerror=null;movie.onended=null;blocked=item.kind==='video'&&!cfg.video_muted;syncSong();if(item.kind==='youtube'){onlineVideo.playItem(item);return}if(item.kind==='video'){imgs.forEach(x=>x.style.opacity='0');movie.style.display='block';movie.muted=cfg.video_muted;const attempt=videoRecovery.start(item.path);movie.onplaying=()=>{if(!videoRecovery.isCurrent(attempt))return;movie.onplaying=null;present(item)};movie.src=url;movie.load();movie.play().catch(e=>{if(!videoRecovery.isCurrent(attempt))return;diagEvent('video_play_rejected',e.name+': '+e.message,item.path);message.textContent='Waiting for video playback…';message.style.display='block'});movie.onended=()=>{if(videoRecovery.isCurrent(attempt))next()};movie.onerror=()=>{if(!videoRecovery.isCurrent(attempt))return;videoRecovery.stop();movie.onerror=null;message.textContent='Cannot play this video. Skipping…';message.style.display='block';timer=setTimeout(next,2500)};return}movie.pause();movie.removeAttribute('src');movie.load();movie.style.display='none';let incoming=imgs[layer],outgoing=imgs[1-layer];incoming.onload=()=>{if(items[at]!==item||(birthday&&birthday.order[step]<0))return;present({...item,effect:window.changePhoto(incoming,outgoing,cfg.transition)});layer=1-layer};incoming.src=url;if(cfg.interval)timer=setTimeout(next,Math.max(3,Number(cfg.interval)||15)*1000)}async function start(){try{let r=await fetch('/api/display/items'),x=effectiveDisplay(await r.json());if(!r.ok)throw Error(x.detail||'Unable to load playback settings');diagEvent('playlist_recovered','Playback settings loaded');playerBoot=x.boot;items=x.items;listId=x.playlist;cfg=x.settings;onlineVideo.configure(x.online);updateClock();birthday=x.birthday;updateReminder(x.reminder,x.reminderPhotos);next();setMusic(x.music)}catch(e){diagEvent('playlist_error',e.message);message.textContent=e.message;message.style.display='block';setTimeout(start,10000)}}start();setInterval(async()=>{
+ if(!items.length){message.textContent='No approved media in selected Playback folders';message.style.display='block';return}if(!birthday)at=cfg.shuffle&&!cfg.order_seed&&items.length>1?Math.floor(Math.random()*items.length):(at+1)%items.length;let item=items[at],url='/api/display/media?path='+encodeURIComponent(item.path)+'&quality='+cfg.image_quality;message.style.display='none';if(timer){clearTimeout(timer);timer=null}movie.onplaying=null;movie.onerror=null;movie.onended=null;blocked=(item.kind==='video'||item.kind==='youtube')&&!(item.muted??cfg.video_muted);syncSong();if(item.kind==='youtube'){onlineVideo.playItem(item);return}if(item.kind==='video'){imgs.forEach(x=>x.style.opacity='0');movie.style.display='block';movie.muted=item.muted??cfg.video_muted;const attempt=videoRecovery.start(item.path);movie.onplaying=()=>{if(!videoRecovery.isCurrent(attempt))return;movie.onplaying=null;present(item)};movie.src=url;movie.load();movie.play().catch(e=>{if(!videoRecovery.isCurrent(attempt))return;diagEvent('video_play_rejected',e.name+': '+e.message,item.path);message.textContent='Waiting for video playback…';message.style.display='block'});movie.onended=()=>{if(videoRecovery.isCurrent(attempt))next()};movie.onerror=()=>{if(!videoRecovery.isCurrent(attempt))return;videoRecovery.stop();movie.onerror=null;blocked=false;syncSong();message.textContent='Cannot play this video. Skipping…';message.style.display='block';timer=setTimeout(next,2500)};return}movie.pause();movie.removeAttribute('src');movie.load();movie.style.display='none';let incoming=imgs[layer],outgoing=imgs[1-layer];incoming.onload=()=>{if(items[at]!==item||(birthday&&birthday.order[step]<0))return;present({...item,effect:window.changePhoto(incoming,outgoing,cfg.transition)});layer=1-layer};incoming.src=url;if(cfg.interval)timer=setTimeout(next,Math.max(3,Number(cfg.interval)||15)*1000)}async function start(){try{let r=await fetch('/api/display/items'),x=effectiveDisplay(await r.json());if(!r.ok)throw Error(x.detail||'Unable to load playback settings');diagEvent('playlist_recovered','Playback settings loaded');playerBoot=x.boot;items=x.items;listId=x.playlist;cfg=x.settings;onlineVideo.configure(x.online);updateClock();birthday=x.birthday;updateReminder(x.reminder,x.reminderPhotos);next();setMusic(x.music)}catch(e){diagEvent('playlist_error',e.message);message.textContent=e.message;message.style.display='block';setTimeout(start,10000)}}start();setInterval(async()=>{
  if(!cfg)return;
  try{
   const r=await fetch('/api/display/items',{cache:'no-store'});
@@ -5322,7 +5539,16 @@ function next(){
     if(!items.length&&!birthday){location.reload();return}
     next();return
   }
-  if(updated.playlist===listId){for(let i=0;i<items.length;i++)items[i].year=updated.items[i]?.year;showYear(visible)}
+  if(updated.playlist===listId){
+   for(let i=0;i<items.length;i++){
+    items[i].year=updated.items[i]?.year;
+    if(items[i].kind==='video')items[i].muted=updated.items[i]?.muted??cfg.video_muted;
+   }
+   if(items[at]?.kind==='video'&&!movie.paused&&movie.style.display!=='none'){
+    movie.muted=items[at].muted;localVideoSound()
+   }
+   showYear(visible)
+  }
   if((cfg.order_seed&&cfg.order_seed!==previousSeed)||(updated.items.length&&updated.playlist!==listId)){
     items=updated.items;listId=updated.playlist;at=-1;step=-1;next();return
   }
@@ -5396,12 +5622,14 @@ def grid_thumbnail(target,revision):
             ImageOps.exif_transpose(image).convert('RGB').save(out,'JPEG',quality=83)
             return out.getvalue()
 
-def lightweight_photo(target):
+def lightweight_photo(target,quality="standard"):
     """Bound browser decode memory; preserve the uploaded original."""
     from PIL import Image, ImageOps
+    high=quality=='high'
+    bounds=(1920,1080) if high else (1280,720)
     cache=ROOT/'display-cache'; cache.mkdir(exist_ok=True)
     stamp=target.stat()
-    key=sha256(f'{target}:{stamp.st_mtime_ns}:{stamp.st_size}:720-v1'.encode()).hexdigest()
+    key=sha256(f'{target}:{stamp.st_mtime_ns}:{stamp.st_size}:{quality}-v2'.encode()).hexdigest()
     output=cache/(key+'.jpg')
     with thumbnail_slots:
         if not output.exists():
@@ -5410,13 +5638,15 @@ def lightweight_photo(target):
             temporary=cache/(key+'-'+token_urlsafe(6)+'.tmp')
             try:
                 with Image.open(target) as image:
-                    image.draft('RGB',(1280,720))
+                    image.draft('RGB',bounds)
                     if image.width*image.height>20_000_000:
                         raise HTTPException(415,'Export this photo as a smaller JPEG for Pi 3 playback.')
-                    image.thumbnail((1280,720))
+                    profile=image.info.get('icc_profile') if image.mode=='RGB' else None
+                    box=bounds[::-1] if image.getexif().get(274,1) in (5,6,7,8) else bounds
+                    image.thumbnail(box,Image.Resampling.LANCZOS)
                     image=ImageOps.exif_transpose(image)
-                    image.thumbnail((1280,720))
-                    image.convert('RGB').save(temporary,'JPEG',quality=85)
+                    image.convert('RGB').save(temporary,'JPEG',quality=95 if high else 85,
+                        subsampling=0 if high else 2,icc_profile=profile)
                 os.replace(temporary,output)
                 # Bound the derived cache on disk as photos change.
                 old=sorted(cache.glob('*.jpg'),key=lambda p:p.stat().st_mtime,reverse=True)
@@ -5550,6 +5780,7 @@ async def delete_folder(req:Request,u=Depends(require_media_manager)):
                 db.execute('DELETE FROM album_priority WHERE path=? OR instr(path,?)=1',(path,prefix))
                 for table in ('person_tags','face_boxes','scan_queue'):
                     db.execute(f'DELETE FROM {table} WHERE instr(path,?)=1',(prefix,))
+                db.execute("DELETE FROM settings WHERE instr(key,?)=1",('video_audio:'+prefix,))
                 db.execute("DELETE FROM submissions WHERE state='approved' AND instr(stored_name,?)=1",(prefix,))
                 row=db.execute("SELECT value FROM settings WHERE key='playback_config'").fetchone()
                 if row:
@@ -5598,6 +5829,7 @@ async def delete_database_media(req:Request,u=Depends(require_media_manager)):
             db.execute('DELETE FROM person_tags WHERE path=?',(raw,))
             db.execute('DELETE FROM face_boxes WHERE path=?',(raw,));db.execute('DELETE FROM photo_scans WHERE path=?',(raw,))
             db.execute('DELETE FROM scan_queue WHERE path=?',(raw,))
+            db.execute("DELETE FROM settings WHERE key=?",('video_audio:'+raw,))
             db.execute("DELETE FROM submissions WHERE stored_name=? AND state='approved'",(raw,))
             row=db.execute("SELECT value FROM settings WHERE key='playback_config'").fetchone()
             if row:
@@ -5652,6 +5884,7 @@ async def move_database_media(req:Request,u=Depends(require_media_manager)):
     shutil.move(str(source),str(target))
     try:
         with connect() as db:
+            db.execute("UPDATE OR REPLACE settings SET key=? WHERE key=?",('video_audio:'+new_rel,'video_audio:'+old_rel))
             db.execute('UPDATE person_tags SET path=? WHERE path=?',(new_rel,old_rel))
             if 'seasonal_media_moved' in globals():seasonal_media_moved(db,old_rel,new_rel)
             db.execute('UPDATE face_boxes SET path=? WHERE path=?',(new_rel,old_rel));db.execute('UPDATE photo_scans SET path=? WHERE path=?',(new_rel,old_rel))
@@ -5695,8 +5928,8 @@ def playback_file(path:str,u=Depends(current_user)):
     if not any(item['path']==path for item in items): raise HTTPException(404,'Media is not in the selected playback folders')
     target=(MEDIA/path).resolve()
     if not target.is_relative_to(MEDIA.resolve()) or not target.is_file(): raise HTTPException(404,'Media file not found')
-    if LOW_MEMORY and target.suffix.lower() != '.mp4':
-        return lightweight_photo(target)
+    if config['image_quality']!='original' and target.suffix.lower() not in ('.mp4','.heic','.heif'):
+        return lightweight_photo(target,config['image_quality'])
     if target.suffix.lower() in ('.heic','.heif'):
         return browser_media(target)
     return FileResponse(target,media_type=mimetypes.guess_type(target.name)[0] or 'application/octet-stream',headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
@@ -5768,7 +6001,6 @@ SETTINGS_AUTO_SAVE_SCRIPT=r'''<script>
  bind('saveusb',['usbauto'],'/api/usb/config',()=>({automatic:checked('usbauto')}));
  bind('birthday-save',['birthday-mode','birthday-reminder'],'/api/events/display',()=>({mode:value('birthday-mode'),reminder:checked('birthday-reminder')}),{'X-PhotoView':'events'});
  bind('savepins',['pir-pin','light-pin'],'/api/sensors/gpio',()=>({pir_gpio:value('pir-pin'),light_gpio:value('light-pin')}));
- bind('savelevel',['loglevel'],'/api/log-level',()=>({level:value('loglevel')}));
  const overlays=[...document.querySelectorAll('.overlay-field')];
  bind('save-overlay',['overlay-enabled',...overlays.map((x,i)=>{if(!x.id)x.id='overlay-field-'+i;return x.id})],'/api/preview/overlay',()=>({enabled:checked('overlay-enabled'),fields:overlays.filter(x=>x.checked).map(x=>x.value)}));
  bind('auto-save',['auto-manual','auto-auto','auto-threshold'],'/api/people/automation',()=>({action:'settings',threshold:Number(value('auto-threshold')),manual:checked('auto-manual'),auto:checked('auto-auto')}));
@@ -5792,7 +6024,7 @@ PLAYBACK_AUTOSAVE_HTML=AUTO_SAVE_SCRIPT+r'''<p id="playback-feedback"><span id="
    show_year:get('show-year').checked,clock_corner:root.querySelector('input[name=clock-corner]:checked').value,
    clock_background:get('clock-background').checked,show_time:get('show-time').checked,clock_format:get('hdmi-clock').value,clock_size:get('clock-size').value,date_size:get('date-size').value,
    show_day:get('show-day').checked,show_date:get('show-date').checked,interval:Number(get('interval').value),transition:get('transition').value,
-   video_muted:get('video-muted').checked}),
+   image_quality:get('image-quality').value,video_muted:get('video-muted').checked}),
   write:async value=>{
    const r=await fetch('/api/playback/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value),keepalive:true,signal:AbortSignal.timeout(20000)});
    const data=await r.json();if(!r.ok)throw Error(r.status===401?'Sign in again.':typeof data.detail==='string'?data.detail:'Could not save playback settings.');
@@ -5909,13 +6141,13 @@ def display_playlist():
 
 @app.get('/api/display/media')
 def display_file(path:str):
-    _,_,items=playback_items(include_seasonal=True)
+    config,_,items=playback_items(include_seasonal=True)
     if any(item.get('kind')=='youtube' for item in items):items=items+playback_items()[2]
     if not any(item['path']==path for item in items): raise HTTPException(404,'Media is not in the selected playback folders')
     target=(MEDIA/path).resolve()
     if not target.is_relative_to(MEDIA.resolve()) or not target.is_file(): raise HTTPException(404,'Media file not found')
-    if LOW_MEMORY and target.suffix.lower() != '.mp4':
-        return lightweight_photo(target)
+    if config['image_quality']!='original' and target.suffix.lower() not in ('.mp4','.heic','.heif'):
+        return lightweight_photo(target,config['image_quality'])
     if target.suffix.lower() in ('.heic','.heif'):
         return browser_media(target)
     return FileResponse(target,media_type=mimetypes.guess_type(target.name)[0] or 'application/octet-stream',headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
@@ -5970,6 +6202,9 @@ async def save_playback_settings(req:Request,u=Depends(require_media_manager)):
     overlay_fields=data.get('overlay_fields',old_config.get('overlay_fields',['filename','capture','dimensions']))
     if not isinstance(overlay_fields,list) or not all(isinstance(field,str) and field in METADATA_OVERLAY_FIELDS for field in overlay_fields): raise HTTPException(400,'Choose valid metadata fields')
     config={'folders':folders,'items':chosen_items,'shuffle':bool(data.get('shuffle')),'interval':interval,'transition':transition,'video_muted':bool(data.get('video_muted',True)),'overlay_enabled':bool(data.get('overlay_enabled',old_config.get('overlay_enabled',False))),'overlay_fields':list(dict.fromkeys(overlay_fields))}
+    quality=data.get('image_quality',old_config['image_quality'])
+    if quality not in ('standard','high','original'):raise HTTPException(400,'Choose a valid image quality.')
+    config['image_quality']=quality
     order=data.get('order',current_order(old_config))
     if not isinstance(order,str) or order not in ORDER_OPTIONS:raise HTTPException(400,'Choose a slideshow order')
     clock=data.get('clock_format',old_config.get('clock_format','off'))
@@ -6584,12 +6819,25 @@ def review_stored_submission(ident,state,actor):
     return {'ok':True,'state':state}
 
 @app.post('/api/log-level')
-async def set_log_level(req:Request,u=Depends(require_admin)):
-    data=await req.json(); level=str(data.get('level','')).upper()
-    if level not in ('INFO','DEBUG','TRACE'): raise HTTPException(400,'Level must be INFO, DEBUG, or TRACE')
-    with connect() as db: db.execute('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',('log_level',level))
-    audit(u['username'],'log_level_changed',level)
-    return {'ok':True,'level':level}
+def set_log_level(data:dict,u=Depends(require_admin)):
+    cfg=log_policy()
+    level=data.get('level',cfg['level'])
+    if level not in ('INFO','DEBUG','TRACE'):raise HTTPException(400,'Invalid level')
+    changes={}
+    for key,choices in [('minutes',(15,30,60)),('http',(0,1,7,14,30,90,365)),('days',(0,1,7,14,30,90,365))]:
+        if key in data:
+            if type(data[key])!=int or data[key] not in choices:raise HTTPException(400,'Invalid duration')
+            if key!='minutes' and data[key] and data.get('confirm') is not True:raise HTTPException(400,'Confirm retention first')
+            changes['log_'+key]=str(data[key])
+    if 'exclude' in data:
+        if type(data['exclude'])!=bool:raise HTTPException(400,'Invalid filter')
+        changes['log_exclude']=str(int(data['exclude']))
+    if 'level' in data or ('minutes' in data and level=='TRACE'):
+        changes.update(log_level=level,log_until=str(time.time()+60*data.get('minutes',cfg['minutes']) if level=='TRACE' else 0))
+    with connect() as db:
+        db.executemany('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',changes.items())
+    audit(u['username'],'log_level_changed' if 'level' in data else 'log_settings_changed',level if 'level' in data else str(changes))
+    return log_policy()
 
 @app.post('/api/ui-event')
 async def record_ui_event(req:Request,u=Depends(current_user)):
@@ -6814,11 +7062,13 @@ def drive_select(db,stored):
     if isinstance(cfg.get('items'),list) and stored not in cfg['items']:cfg['items'].append(stored)
     db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('playback_config',?)",(json.dumps(cfg),))
 
-def save_mail_attachments(sender,msgid,files,approve,drive=False):
+def save_mail_attachments(sender,msgid,files,approve,drive=False,drive_since=""):
     received=datetime.now(timezone.utc).isoformat()
     created=[]
     try:
         with connect() as db:
+            if drive and drive_since:
+                db.execute('DELETE FROM mail_seen WHERE message_id=? AND received_at<?',(msgid,drive_since))
             if not db.execute('INSERT OR IGNORE INTO mail_seen(message_id,received_at) VALUES(?,?)',(msgid,received)).rowcount:
                 return 0
             for name,suffix,content in files:
@@ -6835,12 +7085,19 @@ def save_mail_attachments(sender,msgid,files,approve,drive=False):
                 else:
                     stored=token_urlsafe(18)+suffix
                     target=PENDING/stored
-                with target.open('xb') as out:
+                if drive and isinstance(content,Path):
+                    # Publish the finished MP4 without a second copy or overwriting another file.
+                    target.hardlink_to(content)
                     created.append(target)
-                    out.write(content)
+                else:
+                    with target.open('xb') as out:
+                        created.append(target)
+                        out.write(content)
                 db.execute('INSERT INTO submissions(sender,filename,stored_name,received_at,state,reviewed_by) VALUES(?,?,?,?,?,?)',
                            (sender,name,stored,received,'approved' if approve else 'pending',('drive-auto' if drive else 'email-auto') if approve else ''))
-                if drive and approve:drive_select(db,stored)
+                if drive:
+                    db.execute("INSERT INTO settings(key,value) VALUES(?,1) ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1",('drive_total_'+drive,))
+                    if approve:drive_select(db,stored)
     except Exception:
         for target in created: target.unlink(missing_ok=True)
         raise

@@ -333,6 +333,138 @@ def gh_download(package,requested):
     return s['latest']
 
 
+# External destinations only receive the encrypted, completed .pvb archive.
+def backup_mounts():
+    result={}
+    listing=subprocess.run(['findmnt','-J','-l','-o','TARGET,SOURCE,FSTYPE,UUID,OPTIONS,MAJ:MIN'],capture_output=True,timeout=5,check=True)
+    for item in json.loads(listing.stdout)['filesystems']:
+        target=item['target']
+        if not target.startswith(('/mnt/','/media/','/run/media/')):continue
+        kind=item['fstype']
+        nas=kind in ('nfs','nfs4','cifs','smb3')
+        if not nas and '/usb' not in os.path.realpath('/sys/dev/block/'+item['maj:min']):continue
+        ident=hashlib.sha256(json.dumps([target,item['source'],kind,item['uuid'],item['maj:min']]).encode()).hexdigest()
+        result[ident]=dict(path=target,kind=kind,dev=item['maj:min'],label=('NAS' if nas else 'USB')+' · '+target,
+                           readonly='ro' in item['options'].split(','))
+    return result
+
+def copy_backup(source,name,ident):
+    item=backup_mounts().get(ident)
+    check(item and not item['readonly'],'Destination disconnected or read-only. Refresh drives and retry.')
+    size=source.stat().st_size
+    check(item['kind']!='vfat' or size<2**32,'FAT32 backups must be smaller than 4 GB. Choose another destination.')
+    fd=os.open(item['path'],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        dev=os.fstat(fd).st_dev
+        check(item['dev']==f'{os.major(dev)}:{os.minor(dev)}' and dev!=ROOT.stat().st_dev and ident in backup_mounts(),'Drive changed. Refresh drives.')
+        check(shutil.disk_usage(fd).free>size+16*1024**2,'Not enough free space on the destination.')
+        leaf=name[:-4]+'-'+token_hex(6)+'.pvb'
+        tmp=leaf+'.part'
+        dest=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600,dir_fd=fd)
+        try:
+            with os.fdopen(dest,'wb') as out,source.open('rb') as inp:
+                shutil.copyfileobj(inp,out,1024*1024)
+                out.flush()
+                os.fsync(out.fileno())
+            with os.fdopen(os.open(tmp,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=fd),'rb') as saved:
+                check(hashlib.file_digest(saved,'sha256').hexdigest()==digest(source),'Backup verification failed.')
+            os.rename(tmp,leaf,src_dir_fd=fd,dst_dir_fd=fd)
+        except Exception:
+            try:os.unlink(tmp,dir_fd=fd)
+            except OSError:pass
+            raise
+        return item['label']+' / '+leaf
+    finally:os.close(fd)
+
+import http.client
+from urllib.parse import urlencode,urlsplit
+CLOUD_FILE=WORK/'backup-google.json'
+CLOUD_LOCK=threading.Lock()
+PAIR={}
+def google_call(path,form=None,token='',payload=None,method='POST',headers=None,host='www.googleapis.com'):
+    hdr=dict(headers or {})
+    if form is not None:
+        host='oauth2.googleapis.com'
+        payload=urlencode(form)
+        hdr['Content-Type']='application/x-www-form-urlencoded'
+    if token:hdr['Authorization']='Bearer '+token
+    conn=http.client.HTTPSConnection(host,timeout=60)
+    try:
+        conn.request(method,path,payload,hdr)
+        response=conn.getresponse()
+        raw=response.read(131072)
+        try:data=json.loads(raw) if raw else {}
+        except ValueError:data={}
+        if response.status not in (200,201,308):
+            reason=data.get('error')
+            if form and reason in ('authorization_pending','slow_down'):return dict(wait=reason)
+            if form:raise ValueError('Google sign-in failed. Check the TV client credentials, consent and expiry.')
+            raise ValueError('Google Drive request failed (HTTP %d). Check access and storage.'%response.status)
+        if response.status==308:return dict(resume=response.getheader('Range'))
+        if response.getheader('Location'):data['location']=response.getheader('Location')
+        return data
+    except (OSError,http.client.HTTPException):
+        raise ValueError('Google connection failed. Check internet access.')
+    finally:conn.close()
+
+def save_cloud(cfg):
+    with tempfile.NamedTemporaryFile(dir=WORK,mode='w',delete=False) as out:
+        json.dump(cfg,out)
+    os.replace(out.name,CLOUD_FILE)
+
+def pair_cloud(data,user):
+    action=data.get('op')
+    with CLOUD_LOCK:
+        if action=='disconnect':
+            CLOUD_FILE.unlink(missing_ok=True)
+            PAIR.clear()
+            return dict(connected=False)
+        if action=='start':
+            client=data.get('client',{})
+            check(isinstance(client,dict) and re.fullmatch(r'[\w-]+\.apps\.googleusercontent\.com',str(client.get('client_id',''))) and 1<=len(str(client.get('client_secret','')))<=512,'Select the downloaded TV and Limited Input OAuth client JSON.')
+            check(not CLOUD_FILE.exists(),'Disconnect the current backup account first.')
+            cfg={k:client[k] for k in ('client_id','client_secret')}
+            code=google_call('/device/code',form=dict(client_id=cfg['client_id'],scope='https://www.googleapis.com/auth/drive.file'))
+            PAIR.clear()
+            PAIR.update(owner=user,cfg=cfg,device=code['device_code'],interval=code.get('interval',5),expires=time.monotonic()+code['expires_in'],after=time.monotonic()+code.get('interval',5))
+            return dict(code=code['user_code'],url=code['verification_url'],interval=PAIR['interval'])
+        check(action=='poll' and PAIR.get('owner')==user and time.monotonic()<PAIR['expires'],'Sign-in expired. Start again.')
+        if time.monotonic()<PAIR['after']:return dict(interval=PAIR['interval'])
+        cfg=PAIR['cfg']
+        token=google_call('/token',form=dict(cfg,device_code=PAIR['device'],grant_type='urn:ietf:params:oauth:grant-type:device_code'))
+        if token.get('wait'):
+            if token['wait']=='slow_down':PAIR['interval']+=5
+            PAIR['after']=time.monotonic()+PAIR['interval']
+            return dict(interval=PAIR['interval'])
+        check(token.get('refresh_token'),'Google did not grant offline access.')
+        save_cloud(dict(cfg,refresh_token=token['refresh_token']))
+        PAIR.clear()
+        return dict(connected=True)
+
+def cloud_backup(source,name):
+    with CLOUD_LOCK:
+        check(CLOUD_FILE.is_file(),'Connect a Google backup account first.')
+        cfg=json.loads(CLOUD_FILE.read_text())
+        form={k:cfg[k] for k in ('client_id','client_secret','refresh_token')}
+        token=google_call('/token',form=dict(form,grant_type='refresh_token'))['access_token']
+        if not cfg.get('folder'):
+            folder=google_call('/drive/v3/files?fields=id',token=token,payload=json.dumps(dict(name='PhotoView Backups',mimeType='application/vnd.google-apps.folder')),headers={'Content-Type':'application/json'})
+            cfg['folder']=folder['id']
+            save_cloud(cfg)
+    length=source.stat().st_size
+    init=google_call('/upload/drive/v3/files?uploadType=resumable&fields=id,size,sha256Checksum',token=token,
+        payload=json.dumps(dict(name=name,parents=[cfg['folder']])),headers={'Content-Type':'application/json','X-Upload-Content-Type':'application/octet-stream','X-Upload-Content-Length':str(length)})
+    uri=urlsplit(init.get('location',''))
+    check(uri.scheme=='https' and uri.netloc in ('www.googleapis.com','content.googleapis.com') and uri.path.startswith('/upload/'),'Invalid Drive upload session.')
+    with source.open('rb') as inp:
+        while chunk:=inp.read(4*1024**2):
+            end=inp.tell()-1
+            result=google_call(uri.path+'?'+uri.query,token=token,host=uri.netloc,method='PUT',payload=chunk,
+                headers={'Content-Type':'application/octet-stream','Content-Range':f'bytes {end+1-len(chunk)}-{end}/{length}'})
+            if end+1<length:check(result.get('resume')=='bytes=0-'+str(end),'Google upload interrupted. Retry the backup.')
+    check(result.get('size')==str(length) and result.get('sha256Checksum')==digest(source),'Check the file in Drive. Could not verify its checksum.')
+    return 'Google Drive / PhotoView Backups / '+name
+
 def register(app,admin,roots,version,audit_event=None):
     WORK.mkdir(exist_ok=True,mode=0o700)
     EXPORT.mkdir(exist_ok=True,mode=0o700)
@@ -340,6 +472,16 @@ def register(app,admin,roots,version,audit_event=None):
     def guard(req:Request,u=Depends(admin)):
         if u.get('must_change') or req.headers.get('x-photoview')!='maintenance':raise HTTPException(403,'Admin session required.')
         return u['username']
+
+    @app.get('/api/maintenance/destinations')
+    def destinations(user=Depends(guard)):
+        return dict(google=CLOUD_FILE.is_file(),mounts=[dict(id=k,label=v['label'],readonly=v['readonly']) for k,v in backup_mounts().items()])
+
+    @app.post('/api/maintenance/cloud')
+    def cloud(data:dict,user=Depends(guard)):
+        try:return pair_cloud(data,user)
+        except ValueError as e:raise HTTPException(400,str(e))
+        except Exception:raise HTTPException(502,'Google sign-in failed. Check the client and connection.')
 
     @app.get('/api/maintenance/release-keys')
     def release_keys(user=Depends(guard)):
@@ -463,8 +605,15 @@ def register(app,admin,roots,version,audit_event=None):
                     if action=='backup':make_backup(file,data.get('password'),version,folder)
                     else:clean_install(file,version)
                     name='PhotoView-'+action+'-'+version+time.strftime('-%Y%m%d-%H%M%S')+suffix
-                    file.rename(EXPORT/name)
-                    out=dict(message='Ready to download · '+name)
+                    destination=data.get('destination','local') if action=='backup' else 'local'
+                    if destination=='local':
+                        file.rename(EXPORT/name)
+                        out=dict(message='Ready to download · '+name)
+                    else:
+                        with LOCK:STATE['message']='Saving and verifying encrypted backup…'
+                        location=cloud_backup(file,name) if destination=='google' else copy_backup(file,name,destination)
+                        out=dict(message='Backup verified · '+location)
+                        if audit_event:audit_event(user,'backup_completed',location)
                 else:
                     clear_stage()
                     package=folder/'package'
@@ -532,6 +681,14 @@ def register(app,admin,roots,version,audit_event=None):
 def panel(version,restart_html=''):
     return r"""<h2>Maintenance</h2>
 <style>
+#m-cloud .cloud-head,#m-cloud .cloud-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+#maint #m-cloud .cloud-head h3{margin:0 auto 0 0}
+#maint #m-cloud .cloud-controls{align-items:flex-end}
+#maint #m-cloud .cloud-controls label{margin:0;min-width:0}
+#maint #m-client{display:block;margin-top:6px;width:min(310px,100%);box-sizing:border-box}
+#maint #m-cloud-guide{background:var(--surface,#192433);color:var(--text,#edf2f8);border:1px solid var(--line,#40546a);max-width:min(540px,84vw);border-radius:14px;padding:22px;line-height:1.55}
+#m-cloud-guide::backdrop{background:#0009}
+#m-cloud-guide li{margin-bottom:8px}
 #maint{max-width:1000px}#maint [hidden]{display:none!important}
 #maint [role=tablist]{display:flex;flex-flow:row nowrap;gap:4px;margin:12px 0 0;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;border-bottom:1px solid var(--line)}
 #maint [role=tab]{flex:1 0 0;min-width:max-content;white-space:nowrap;border:1px solid var(--line);border-radius:9px 9px 0 0;padding:10px 12px;margin:0;font-weight:600}
@@ -555,7 +712,7 @@ def panel(version,restart_html=''):
 #maint .file a{flex:1;overflow-wrap:anywhere}#maint p{line-height:1.5}
 </style>
 <div id="maint"><span>Installed vVERSION_NUMBER · FREE_SPACE GB free on the Pi</span> <a href="/api/maintenance/health" target="_blank" rel="noopener">View health log</a>
-<div role="tablist" aria-label="Maintenance tasks"><button type="button" role="tab" id="m-tab-update" data-page="update" aria-controls="m-task-panel" aria-selected="true" tabindex="0">Updates</button><button type="button" role="tab" id="m-tab-backup" data-page="backup" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Full backup</button><button type="button" role="tab" id="m-tab-restore" data-page="restore" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Restore</button><button type="button" role="tab" id="m-tab-clean" data-page="clean" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Clean install</button><button type="button" role="tab" id="m-tab-keys" data-page="keys" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Signing keys</button></div>
+<div role="tablist" aria-label="Maintenance tasks"><button type="button" role="tab" id="m-tab-update" data-page="update" aria-controls="m-task-panel" aria-selected="true" tabindex="0">Updates</button><button type="button" role="tab" id="m-tab-backup" data-page="backup" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Full backup</button><button type="button" role="tab" id="m-tab-cloud" data-page="cloud" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Google Drive backup</button><button type="button" role="tab" id="m-tab-restore" data-page="restore" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Restore</button><button type="button" role="tab" id="m-tab-clean" data-page="clean" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Clean install</button><button type="button" role="tab" id="m-tab-keys" data-page="keys" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Signing keys</button></div>
 <article id="m-task-panel" role="tabpanel" aria-labelledby="m-tab-update"><div id="m-update">
 <div id="m-methods" role="tablist" aria-label="Update source">
 <button type="button" role="tab" id="m-github-tab" aria-selected="true" aria-controls="m-github-panel">GitHub</button>
@@ -571,7 +728,25 @@ def panel(version,restart_html=''):
 <p id="m-ghstate" role="status"></p>
 <button id="m-get" hidden>Download and verify</button>
 </div><div role="tabpanel" id="m-usb-panel" aria-labelledby="m-usb-tab" hidden><h3>USB or local update</h3></div></div>
-<div id="m-backup" hidden><h3>Full encrypted backup</h3></div>
+<div id="m-backup" hidden><h3>Full encrypted backup</h3><label>Save encrypted backup to <select id="m-destination"><option value="local">This Pi · download afterwards</option></select></label>
+<button type="button" class="quiet" id="m-rescan">Refresh drives</button>
+<small id="m-storage" role="status"></small>
+</div>
+<div id="m-cloud" hidden>
+<div class="cloud-head"><h3>Google Drive backup</h3><button type="button" class="quiet" id="m-guide-open" aria-haspopup="dialog">Read me</button></div>
+<dialog id="m-cloud-guide" aria-labelledby="m-guide-title"><h3 id="m-guide-title">Connect your Google Drive</h3>
+<ol><li>In the <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">Google Cloud project</a> with Drive API enabled, configure the consent screen and add your account as a test user if needed.</li>
+<li>Create an OAuth client for <strong>TVs and Limited Input devices</strong> and download its JSON. Use a trusted HTTPS connection. Keep the file private.</li><li>Choose the JSON file here and select Connect. Open the Google link, enter the code and approve access.</li>
+<li>Enter and repeat a backup password of at least 12 characters. Keep it safe for restore.</li></ol>
+
+<p>Encrypted backups go to My Drive / PhotoView Backups. This Pi stores a separate authorisation for files created by PhotoView. Disconnecting leaves existing backups and family photo imports untouched.</p>
+<form method="dialog"><button autofocus>Close</button></form></dialog>
+<p id="m-cloud-state" role="status">Checking connection…</p>
+<div id="m-cloud-setup" hidden>
+<div class="cloud-controls"><label>OAuth client JSON<input id="m-client" type="file" accept=".json" data-lpignore="true"></label>
+<button id="m-connect" type="button">Connect Google Drive</button></div>
+<p id="m-code" hidden>Open <a target="_blank" rel="noopener" id="m-google-url"></a> and enter <strong id="m-user-code"></strong> to authorise this Pi.</p></div>
+<button type="button" class="quiet" id="m-disconnect" hidden>Disconnect</button></div>
 <div id="m-clean" hidden><h3>Set up another Raspberry Pi</h3></div>
 <div id="m-restore" hidden><h3>Restore a full backup</h3></div>
 <div id="m-keys" hidden>RELEASE_KEYS_CONTENT</div>
@@ -607,7 +782,55 @@ RESTART_CONTENT<section id="m-notes" aria-labelledby="m-notes-title">
 <script>(()=>{
 const el=id=>document.getElementById('m-'+id),buttons=[...document.querySelectorAll('#maint [data-page]')];
 let mode='',token='',timer,working=false,staged=false,restarting=false;
-const names={update:'Verify update',backup:'Create encrypted backup',restore:'Check backup',clean:'Create clean installer'};
+const names={update:'Verify update',backup:'Create encrypted backup',cloud:'Back up to Google Drive',restore:'Check backup',clean:'Create clean installer'};
+let cloudReady=false,pairTimer;
+function cloudView(){
+ if(mode!=='cloud')return;
+ el('secret').hidden=el('action').hidden=!cloudReady;
+ el('cloud-setup').hidden=cloudReady;
+ el('disconnect').hidden=!cloudReady;
+ el('cloud-state').textContent=cloudReady?'Connected · My Drive / PhotoView Backups':el('code').hidden?'Not connected':'Waiting for Google authorisation…';
+}
+async function refreshTargets(){
+ const old=el('destination').value;
+ try{
+ const x=await api('destinations');
+ cloudReady=x.google;
+ const options=[new Option('This Pi · download afterwards','local')];
+ for(const t of x.mounts){
+ const opt=new Option(t.label+(t.readonly?' (read-only)':''),t.id);opt.disabled=t.readonly;options.push(opt)
+ }
+ el('destination').replaceChildren(...options);el('destination').value=old;
+ el('storage').textContent=!el('destination').value?'Destination changed. Choose again.':x.mounts.length?'':'No mounted USB or NAS drives found.';
+ cloudView()
+ }catch(e){el('storage').textContent=e.message;if(mode==='cloud')el('cloud-state').textContent=e.message}
+}
+el('guide-open').onclick=()=>el('cloud-guide').showModal();
+el('rescan').onclick=refreshTargets;
+async function pair(data){
+ clearTimeout(pairTimer);
+ try{
+ const x=await api('cloud',data);
+ if(x.code){
+ const url=new URL(x.url);
+ if(url.protocol!=='https:'||!url.hostname.endsWith('.google.com'))throw Error('Unexpected Google address.');
+ el('google-url').href=url.href;el('google-url').textContent=url.href;
+ el('user-code').textContent=x.code;el('code').hidden=false;cloudView();
+ }
+ if(x.interval){pairTimer=setTimeout(()=>pair({op:'poll'}),1000*x.interval);return}
+ cloudReady=x.connected;el('code').hidden=true;cloudView();
+ }catch(e){el('cloud-state').textContent=e.message;el('code').hidden=true}
+}
+el('connect').onclick=async()=>{
+ if(location.protocol!=='https:'){el('cloud-state').textContent='Open PhotoView over HTTPS.';return}
+ try{
+ const file=el('client').files[0];if(!file||file.size>16384)throw Error();
+ const {installed}=JSON.parse(await file.text());el('client').value='';
+ if(!installed?.client_id||!installed.client_secret)throw Error();
+ await pair({op:'start',client:{client_id:installed.client_id,client_secret:installed.client_secret}})
+ }catch{el('cloud-state').textContent='Select the downloaded OAuth client JSON for TVs and Limited Input devices.'}
+};
+el('disconnect').onclick=()=>{if(confirm('Remove backup access from this Pi? Your Drive files will stay.'))pair({op:'disconnect'})};
 function revealPassword(visible){
  el('reveal').checked=visible;
  for(const id of ['pass','pass2'])el(id).type=visible?'text':'password';
@@ -638,15 +861,15 @@ methods.forEach((button,i)=>{
 el('password-alert').onclose=()=>missingField?.focus();
 function show(page){
  revealPassword(false);
- mode=page;
+ mode=page;if(page==='backup'||page==='cloud')refreshTargets();
  for(const b of buttons){const selected=b.dataset.page===page;b.setAttribute('aria-selected',String(selected));b.tabIndex=selected?0:-1;el(b.dataset.page).hidden=!selected}
  el('task-panel').setAttribute('aria-labelledby','m-tab-'+page);
- el('secret').hidden=!['backup','restore'].includes(page);el('repeat').hidden=page!=='backup';
- updateSource(usbMode);el('file').accept=page==='update'?'.pvu':'.pvb';
+ el('secret').hidden=!['backup','restore'].includes(page);el('repeat').hidden=!['backup','cloud'].includes(page);
+ updateSource(usbMode);cloudView();el('file').accept=page==='update'?'.pvu':'.pvb';
  el('file').value=el('pass').value=el('pass2').value=el('error').textContent='';
  el('usb').replaceChildren(new Option('Choose a file on this computer',''));el('file').disabled=false;el('found').textContent='';
  el('run').textContent=names[page]||'';el('run').hidden=page==='keys';
- el('feedback').hidden=el('downloads').hidden=page==='keys';
+ el('feedback').hidden=el('downloads').hidden=page==='keys';el('downloads').hidden=page==='keys'||page==='cloud';
 }
 async function api(path,data){
  const headers={'X-PhotoView':'maintenance'};
@@ -752,19 +975,24 @@ async function status(){
 }
 el('run').onclick=async()=>{
  if(working||staged||(mode==='update'&&!usbMode))return;
- if(mode==='backup'&&(!el('pass').value.trim()||!el('pass2').value)){
+ if((mode==='backup'||mode==='cloud')&&(!el('pass').value.trim()||!el('pass2').value)){
   missingField=el('pass').value.trim()?el('pass2'):el('pass');
   el('alert-text').textContent=missingField===el('pass')?'Please enter a password to continue with the backup.':'Please repeat your password to continue with the backup.';
   el('error').textContent='';el('password-alert').showModal();return;
  }
  working=true;lock();el('error').textContent='';
  try{
- const data={action:mode};
+ const data={action:mode==='cloud'?'backup':mode};
+ if(data.action==='backup'){
+  data.destination=mode==='cloud'?'google':el('destination').value;
+  if(!data.destination)throw Error('Choose a backup destination.');
+  if(data.destination==='google'&&!cloudReady)throw Error('Connect Google Drive before backing up.');
+ }
  if(!el('secret').hidden){
  revealPassword(false);
  data.password=el('pass').value;
  if(data.password.length<12)throw Error('Enter at least 12 characters.');
- if(mode==='backup'&&data.password!==el('pass2').value)throw Error('Passwords do not match.');
+ if((mode==='backup'||mode==='cloud')&&data.password!==el('pass2').value)throw Error('Passwords do not match.');
  }
  if(!el('source').hidden){
  data.usb=el('usb').value;
@@ -787,7 +1015,7 @@ for(const action of ['apply','cancel'])el(action).onclick=async()=>{
  else await status()
  }catch(e){fail(e)}
 };
-show(location.hash==='#backup'?'backup':'update');status().catch(fail);
+show(location.hash==='#cloud'?'cloud':location.hash==='#backup'?'backup':'update');status().catch(fail);
 })();</script>""".replace('VERSION_NUMBER',version).replace('FREE_SPACE',f'{shutil.disk_usage(ROOT).free/1024**3:.1f}').replace('RELEASE_KEYS_CONTENT',RELEASE_KEYS_PANEL).replace('RESTART_CONTENT',restart_html)
 
 RELEASE_KEYS_PANEL=r'''<section id="release-key-panel" class="settings-card"><h2>Release signing keys</h2>

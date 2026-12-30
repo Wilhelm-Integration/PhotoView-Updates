@@ -56,12 +56,16 @@ def register(ns):
             if not active() or not recent.get('jpeg'):raise HTTPException(503,'Frame unavailable.')
             return Response(recent['jpeg'],media_type='image/jpeg',headers={'Cache-Control':'private, no-store'})
 
+    def default_mute():
+        with ns['connect']() as db:row=db.execute("SELECT value FROM settings WHERE key='playback_config'").fetchone()
+        return json.loads(row[0]).get('video_muted',True) if row else True
     def config(resolve_title=False):
         with ns['connect']() as db:row=db.execute("SELECT value FROM settings WHERE key='online_video'").fetchone()
         result=json.loads(row['value']) if row else dict(enabled=False,url='',video_id='',kind='video',muted=True)
         if resolve_title and result.get('enabled'):
             with ns['connect']() as db:
-                title=db.execute('SELECT title FROM online_videos WHERE id=? AND video_id=?',(result.get('entry_id'),result['video_id'])).fetchone()
+                title=db.execute('SELECT title,muted FROM online_videos WHERE id=? AND video_id=?',(result.get('entry_id'),result['video_id'])).fetchone()
+            if title:result['muted']=default_mute() if title[1]==2 else bool(title[1])
             result['name']=title[0] if title else 'YouTube video'
         return result
     with ns['connect']() as db:
@@ -73,7 +77,8 @@ def register(ns):
             db.execute("INSERT INTO settings(key,value) VALUES('online_library_migrated','1')")
     def library():
         with ns['connect']() as db:rows=db.execute("SELECT *, EXISTS(SELECT 1 FROM settings WHERE key='online_slide:'||online_videos.id) AS selected FROM online_videos ORDER BY rowid").fetchall()
-        return [dict(dict(row),muted=bool(row['muted']),url='https://www.youtube.com/watch?v='+row['video_id']) for row in rows]
+        default=default_mute()
+        return [dict(dict(row),audio_mode=('play','mute','default')[row['muted']],default_muted=default,muted=default if row['muted']==2 else bool(row['muted']),url='https://www.youtube.com/watch?v='+row['video_id']) for row in rows]
     def items(selected_only=False):
         return [dict(path='youtube:'+x['id'],name=x['title'],folder='Online videos',kind='youtube',video_id=x['video_id'],muted=x['muted'],online_kind=x['kind'],duration_seconds=x['duration']*60) for x in library() if not selected_only or x['selected']]
     def error(ident):
@@ -100,7 +105,7 @@ def register(ns):
         with ns['connect']() as db:
             if data.get('id') and not db.execute('SELECT 1 FROM online_videos WHERE id=?',(key,)).fetchone():raise HTTPException(404,'Saved video not found.')
             if not data.get('id') and db.execute('SELECT count(*) FROM online_videos').fetchone()[0]>=100:raise HTTPException(400,'Maximum 100 saved online videos.')
-            db.execute('INSERT INTO online_videos VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,video_id=excluded.video_id,kind=excluded.kind,muted=excluded.muted,duration=excluded.duration',(key,title.strip(),ident,kind,int(data['muted']),duration))
+            db.execute('INSERT INTO online_videos VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,video_id=excluded.video_id,kind=excluded.kind,muted=excluded.muted,duration=excluded.duration',(key,title.strip(),ident,kind,2 if data.get('audio_mode')=='default' else int(data['muted']),duration))
         ns['audit'](user['username'],'online_video_saved',title.strip())
         return dict(ok=True,id=key)
 
@@ -174,14 +179,14 @@ PANEL=r'''<style>
 <p>Tick a link to include it in the normal slideshow and end manual playback. <strong>Play now (solo)</strong> plays only that link until you resume the slideshow.</p><p><button type="button" id="online-stop">Resume slideshow and events</button></p><p id="online-status" role="status"></p>
 <form id="online-form"><input type="hidden" id="online-id"><p><label>Name<br><input id="online-title" maxlength="100" required style="width:min(100%,760px)"></label></p>
 <p><label>YouTube link<br><input id="online-url" required style="width:min(100%,760px)" placeholder="https://www.youtube.com/watch?v=…"></label></p>
-<p><label>Type <select id="online-kind"><option value="video">Video</option><option value="live">Live stream</option></select></label> <label><input type="checkbox" id="online-muted" checked> Mute</label> <label>Live time per turn (minutes) <input id="online-duration" type="number" min="1" max="1440" value="10" style="width:90px"></label></p>
+<p><label>Type <select id="online-kind"><option value="video">Video</option><option value="live">Live stream</option></select></label> <label>Audio <select id="online-muted"><option value="default">Default</option><option value="play">Play audio</option><option value="mute" selected>Mute</option></select></label> <label>Live time per turn (minutes) <input id="online-duration" type="number" min="1" max="1440" value="10" style="width:90px"></label></p>
 <button type="submit" id="online-save">Save video link</button> <button type="button" id="online-new">New / clear</button></form>
 <h3>Saved videos and streams</h3><div id="online-list"></div>
 <p><small>Internet and YouTube embedding permission are required. Error 150/101 means the video owner/YouTube blocks embedding; it is not an HDMI fault. These links are not downloaded files. Upload an original MP4 in Import for offline playback. Play now (solo) takes over events until stopped. Failed links are skipped for five minutes; if all event links fail, the normal local slideshow resumes.</small></p>
 <script>(()=>{
 const el=id=>document.getElementById('online-'+id),status=el('status');let entries=[];
 async function api(path,method='GET',data){const r=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined}),x=await r.json();if(!r.ok)throw Error(x.detail||'Online video request failed');return x}
-function edit(x={}){el('id').value=x.id||'';el('title').value=x.title||'';el('url').value=x.url||'';el('kind').value=x.kind||'video';el('muted').checked=x.muted!==false;el('duration').value=x.duration||10}
+function edit(x={}){el('id').value=x.id||'';el('title').value=x.title||'';el('url').value=x.url||'';el('kind').value=x.kind||'video';el('muted').value=x.audio_mode||'mute';el('duration').value=x.duration||10}
 let activeCover=null,refreshing=false;
 function restoreCover(){
  if(!activeCover)return;
@@ -216,6 +221,16 @@ async function load(){entries=await api('online-videos');restoreCover();const co
  row.className='settings-card link-card';cover.loading='lazy';cover.alt=x.title;cover.referrerPolicy='no-referrer';
  cover.src='https://i.ytimg.com/vi/'+x.video_id+'/hqdefault.jpg';cover.dataset.poster=cover.src;cover.dataset.entry=x.id;row.append(card,cover);
  const name=document.createElement('h3'),text=document.createElement('p');name.textContent=x.title;text.textContent=x.kind==='live'?'Live stream · '+x.duration+' minutes per turn':'Video · plays to end each turn';card.append(name,text);
+ if(el('folder')){
+  const box=document.createElement('div'),icon=document.createElement('span'),choice=document.createElement('select');
+  box.className='video-sound';box.dataset.online='youtube:'+x.id;
+  icon.textContent=x.muted?'🔇':'🔊';icon.setAttribute('aria-hidden','true');
+  choice.setAttribute('aria-label','Audio for '+x.title);
+  for(const [mode,title] of [['default','Default'],['play','Play audio'],['mute','Mute']])choice.add(new Option(title,mode));
+  choice.value=choice.dataset.mode=x.audio_mode;choice.dataset.default=x.default_muted?'1':'0';
+  box.addEventListener('audio-saved',e=>{x.audio_mode=e.detail;if(el('id').value===x.id)el('muted').value=e.detail});
+  box.append(icon,choice);card.append(box);
+ }
  const label=document.createElement('label'),tick=document.createElement('input');
  tick.type='checkbox';tick.checked=!!x.selected;tick.setAttribute('aria-label','Include '+x.title+' in normal slideshow');
  label.append(tick,' Include in normal slideshow');label.style.display='block';card.append(label);
@@ -229,7 +244,7 @@ async function load(){entries=await api('online-videos');restoreCover();const co
   finally{tick.disabled=false}
  };
  if(x.last_error){const problem=document.createElement('p');problem.className='status-error';problem.textContent=/Player error (101|150)\b/.test(x.last_error)?'YouTube blocks embedded playback for this link (error 150/101). Choose another link or an original local video.':'Last playback issue: '+x.last_error;card.append(problem)}for(const [title,action] of [['Edit',()=>{edit(x);el('title').focus()}],['Play now (solo)',async()=>{await api('online-video','POST',{enabled:true,entry_id:x.id});status.textContent='Manual online playback requested; this overrides events until stopped.'}],['Delete',async()=>{if(confirm('Delete '+x.title+'?')){await api('online-videos/'+encodeURIComponent(x.id),'DELETE');await load()}}]]){const b=document.createElement('button');b.type='button';b.textContent=title;b.onclick=()=>Promise.resolve().then(action).catch(e=>status.textContent=e.message);card.append(b)}el('list').append(row)}refreshCover()}
-el('form').onsubmit=async e=>{e.preventDefault();el('save').disabled=true;try{await api('online-videos','POST',{id:el('id').value||null,title:el('title').value,url:el('url').value,kind:el('kind').value,muted:el('muted').checked,duration:Number(el('duration').value)});edit();await load();status.textContent='Video link saved. Tick it for the normal slideshow or add it to a seasonal event.'}catch(e){status.textContent=e.message}finally{el('save').disabled=false}};
+el('form').onsubmit=async e=>{e.preventDefault();el('save').disabled=true;try{await api('online-videos','POST',{id:el('id').value||null,title:el('title').value,url:el('url').value,kind:el('kind').value,muted:el('muted').value!=='play',audio_mode:el('muted').value,duration:Number(el('duration').value)});edit();await load();status.textContent='Video link saved. Tick it for the normal slideshow or add it to a seasonal event.'}catch(e){status.textContent=e.message}finally{el('save').disabled=false}};
 el('stop').onclick=async()=>{try{await api('online-video','POST',{enabled:false});status.textContent='Manual playback stopped. Scheduled events and local slideshow can play.'}catch(e){status.textContent=e.message}};el('new').onclick=()=>edit();
 el('url').onchange=()=>{if(/youtube\.com\/live\//i.test(el('url').value))el('kind').value='live'};
 (async()=>{try{await load();const x=await api('online-video');status.textContent=x.enabled?'Manual online playback is enabled. Stop it to use event schedules.':'Scheduled events / local slideshow selected.';if(x.last_error)status.textContent+=' Last YouTube issue: '+x.last_error}catch(e){status.textContent=e.message}})();
@@ -241,25 +256,25 @@ const onlineVideo=(()=>{
  let config={enabled:false},signature='',player=null,cover=null,active=false,scheduled=false,current=null,attempt=0,watch=null,lastTime=0,lastMove=0;const failed=new Map();
  function clear(){attempt++;active=false;scheduled=false;clearInterval(watch);watch=null;try{player?.destroy()}catch{}player=null;cover?.remove();cover=null}
  function effective(list,normal){const chosen=list.filter(x=>x.kind!=='youtube'||!(failed.get(x.video_id)>Date.now()));return chosen.length?chosen:normal}
- function finish(token){if(token!==attempt)return;clear();blocked=false;next()}
+ function finish(token){if(token!==attempt)return;clear();blocked=false;next();syncSong()}
  function fail(reason,token){if(token!==attempt)return;diagEvent('playlist_error','YouTube: '+reason,'youtube:'+current.video_id);failed.set(current.video_id,Date.now()+300000);clear();blocked=false;const x=effectiveDisplay({items,birthday,fallback_items:normalItems});items=x.items;birthday=x.birthday;at=step=-1;syncSong();next()}
  function play(data,event){
   active=true;scheduled=event;current={...data,kind:data.online_kind||data.kind};const token=++attempt;lastTime=0;lastMove=Date.now();const started=Date.now();
-  movie.pause();movie.style.display='none';imgs.forEach(x=>{x.onload=null;x.style.opacity='0'});blocked=true;syncSong();window.celebrate(null);note.hidden=true;
+  movie.pause();movie.style.display='none';imgs.forEach(x=>{x.onload=null;x.style.opacity='0'});blocked=!current.muted;syncSong();window.celebrate(null);note.hidden=true;
   cover=document.createElement('div');cover.style.cssText='position:fixed;inset:0;background:black;z-index:100';const host=document.createElement('div');host.id='online-youtube-'+token;cover.append(host);document.body.append(cover);
   function create(){
    if(token!==attempt||player)return;
    try{
     player=new YT.Player(host.id,{host:'https://www.youtube-nocookie.com',width:'100%',height:'100%',videoId:current.video_id,playerVars:{autoplay:1,playsinline:1,controls:1,origin:location.origin},events:{
      onReady:e=>{if(token!==attempt)return;current.muted?e.target.mute():e.target.unMute();e.target.playVideo()},
-     onStateChange:e=>{if(token!==attempt)return;if(e.data===1){lastMove=Date.now();present({kind:'youtube',path:current.path||'youtube:'+current.video_id})}if(e.data===0){if(scheduled)finish(token);else if(current.kind==='video'){lastMove=Date.now();e.target.seekTo(0,true);e.target.playVideo()}else fail('Live broadcast ended',token)}},
+     onStateChange:e=>{if(token!==attempt)return;if(e.data===2){blocked=false;syncSong()}if(e.data===1){blocked=!e.target.isMuted()&&e.target.getVolume()>0;syncSong();lastMove=Date.now();present({kind:'youtube',path:current.path||'youtube:'+current.video_id})}if(e.data===0){if(scheduled)finish(token);else if(current.kind==='video'){lastMove=Date.now();e.target.seekTo(0,true);e.target.playVideo()}else fail('Live broadcast ended',token)}},
      onError:e=>fail('Player error '+e.data+' (video may block embedding)',token),onAutoplayBlocked:()=>fail('Autoplay was blocked',token)
     }});
     const frame=player.getIframe();frame.setAttribute('allow','autoplay; encrypted-media; fullscreen; picture-in-picture');frame.setAttribute('referrerpolicy','strict-origin-when-cross-origin');
    }catch(e){fail('Player could not start: '+e.message,token)}
   }
   if(window.YT?.Player)create();else{const previous=window.onYouTubeIframeAPIReady;window.onYouTubeIframeAPIReady=()=>{try{previous?.()}catch{}create()};document.getElementById('pv-youtube-api')?.remove();const script=document.createElement('script');script.id='pv-youtube-api';script.src='https://www.youtube.com/iframe_api';script.onerror=()=>fail('YouTube could not be reached',token);document.head.append(script)}
-  watch=setInterval(()=>{if(token!==attempt)return;try{if(scheduled&&current.kind==='live'&&Date.now()-started>=current.duration_seconds*1000){finish(token);return}const position=player?.getCurrentTime?.();if(Number.isFinite(position)&&Math.abs(position-lastTime)>.1){lastTime=position;lastMove=Date.now()}if(Date.now()-lastMove>45000&&player?.getPlayerState?.()!==2)fail('No playback progress for 45 seconds',token)}catch{fail('Player disconnected',token)}},2000);
+  watch=setInterval(()=>{if(token!==attempt)return;try{if(scheduled&&current.kind==='live'&&Date.now()-started>=current.duration_seconds*1000){finish(token);return}if(player?.getPlayerState?.()===1){const audible=!player.isMuted()&&player.getVolume()>0;if(audible!==blocked){blocked=audible;syncSong()}}const position=player?.getCurrentTime?.();if(Number.isFinite(position)&&Math.abs(position-lastTime)>.1){lastTime=position;lastMove=Date.now()}if(Date.now()-lastMove>45000&&player?.getPlayerState?.()!==2)fail('No playback progress for 45 seconds',token)}catch{fail('Player disconnected',token)}},2000);
  }
  setInterval(()=>{if(config.enabled&&!active&&!(failed.get(config.video_id)>Date.now()))next()},5000);
  return {

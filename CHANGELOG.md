@@ -1,5 +1,13 @@
 # Changes
 
+## 0.9.33.124
+
+- Google Drive imports MP4 and MOV under the configured video limit and converts HEIC and HEIF to JPEG. Activity shows totals and skipped filenames with reasons. You can retry imports and choose whether unlinking removes local data.
+- The storage bar shows Pi disk usage. Maintenance supports encrypted backups to writable USB drives and mounted NAS shares. Personal Google Drive backups use separate OAuth setup and still need a live account test.
+- Playback adds image quality choices. Images has per-video audio controls and an Online videos icon. Background music pauses for videos with sound.
+- Security defaults to a 30-minute idle sign-out. Set it to 0 to disable the timeout.
+- System Status returns TRACE to INFO after 15, 30 or 60 minutes (default 30). Routine successful requests are filtered by default. HTTP errors remain visible. Activity storage, category clearing and separate HTTP and general retention controls are available. Both retention periods default to keeping history.
+
 ## 0.9.33.123
 
 - Integration now includes Google Drive with Connection, Folders and Activity tabs. Link a shared folder by URL. Choose direct slideshow import or pending approval for each folder.

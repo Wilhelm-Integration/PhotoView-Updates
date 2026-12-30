@@ -18,6 +18,7 @@ LIMIT = 25 * 1024 * 1024
 import base64
 import re
 import http.client
+import tempfile,subprocess
 from urllib.parse import urlencode
 from datetime import datetime, timezone
 
@@ -26,7 +27,7 @@ DRIVE_LIMIT = 25 * 1024 * 1024
 class DriveError(Exception):
     pass
 
-def google_request(path, token=None, body=None, photo=False):
+def google_request(path, token=None, body=None, photo=False, output=None):
     host = 'www.googleapis.com' if token else 'oauth2.googleapis.com'
     conn = http.client.HTTPSConnection(host, timeout=20)
     headers = {'Authorization':'Bearer '+token} if token else {'Content-Type':'application/x-www-form-urlencoded'}
@@ -51,6 +52,7 @@ def google_request(path, token=None, body=None, photo=False):
                 404:'Folder or photo unavailable. Check the link and Viewer access.',
                 429:'Google request limit reached. Try again later.'
             }.get(response.status,'Google request failed (HTTP %s)'%response.status))
+        if output:return drive_download(response,*output)
         limit=DRIVE_LIMIT if photo else 2*1024*1024
         data=response.read(limit+1)
         if len(data)>limit: raise DriveError('Download exceeds the size limit.')
@@ -79,10 +81,10 @@ def drive_token(key):
     jwt=msg+b'.'+encode(signer.sign(msg,padding.PKCS1v15(),hashes.SHA256()))
     return google_request('/token',body=urlencode(dict(grant_type='urn:ietf:params:oauth:grant-type:jwt-bearer',assertion=jwt)))['access_token']
 
-def drive_api(token,ident='',photo=False,**params):
+def drive_api(token,ident='',photo=False,output=None,**params):
     if ident and not re.fullmatch('[A-Za-z0-9_-]+',ident):raise DriveError('Invalid Drive ID.')
     path='/drive/v3/files'+('/'+ident if ident else '')
-    return google_request(path+'?'+urlencode(dict(supportsAllDrives='true',**params)),token,photo=photo)
+    return google_request(path+'?'+urlencode(dict(supportsAllDrives='true',**params)),token,photo=photo,output=output)
 
 def drive_folder(token,fid):
     info=drive_api(token,fid,fields='name,mimeType,trashed,capabilities(canListChildren)')
@@ -101,6 +103,72 @@ def drive_files(token,fid):
         yield from result.get('files',[])
         page=result.get('nextPageToken')
         if not page:return
+
+def drive_download(response,target,size):
+    remaining=size
+    with target.open('xb') as out:
+        while remaining:
+            chunk=response.read(min(1024*1024,remaining))
+            if not chunk:raise DriveError('Incomplete video download. Will retry.')
+            if shutil.disk_usage(target.parent).free<512*1024**2+len(chunk):
+                raise DriveError('Not enough free space for the video.')
+            out.write(chunk)
+            remaining-=len(chunk)
+        if response.read(1):raise DriveError('Video changed during download. Will retry.')
+
+def drive_video(token,item,tmp,limit):
+    import subprocess
+    source=tmp/'source.mov'
+    output=tmp/'video.mp4'
+    size=int(item['size'])
+    if size>limit:raise DriveError('Video exceeds the Maintenance limit.')
+    drive_api(token,item['id'],output=(source,size),alt='media')
+    common=['-v','error','-protocol_whitelist','file','-f','mov']
+    def probe(path):
+        result=subprocess.run(['ffprobe',*common,'-show_entries','stream=codec_type,codec_name,pix_fmt,width,height:stream_disposition=attached_pic:format=duration','-of','json',str(path)],capture_output=True,timeout=30)
+        if result.returncode:raise DriveError('Unreadable MP4 or MOV.')
+        meta=json.loads(result.stdout)
+        video=next((t for t in meta['streams'] if t['codec_type']=='video' and not t.get('disposition',{}).get('attached_pic')),None)
+        if not video:raise DriveError('No video track found.')
+        audio=next((t for t in meta['streams'] if t['codec_type']=='audio'),{})
+        return video,audio,float(meta.get('format',{}).get('duration') or 0)
+    video,audio,duration=probe(source)
+    width,height=video.get('width',0),video.get('height',0)
+    if not 0<width*height<=4096*2160:raise DriveError('Unsupported video dimensions.')
+    copy=video.get('codec_name')=='h264' and video.get('pix_fmt')=='yuv420p'
+    sound=audio.get('codec_name') in (None,'aac')
+    if copy and sound and item['name'].lower().endswith('.mp4'):
+        with source.open('rb') as inp:
+            if inp.read(12)[4:8]==b'ftyp':return source
+    budget=min(limit,shutil.disk_usage(tmp).free-512*1024**2)
+    if budget<1048576:raise DriveError('Not enough space for MP4 conversion.')
+    codec=['-c:v','copy'] if copy else ['-vf','scale=min(1280\\,iw):min(720\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2','-c:v','libx264','-preset','veryfast','-threads','1','-pix_fmt','yuv420p','-crf','22']
+    ac=['-c:a','copy'] if sound else ['-c:a','aac','-ac','2']
+    result=subprocess.run(['nice','-n','15','ffmpeg','-nostdin','-xerror',*common,'-threads','1','-filter_threads','1','-i',str(source),'-map','0:V:0','-map','0:a:0?',*codec,*ac,'-fs',str(budget+1048576),str(output)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3600)
+    if result.returncode:raise DriveError('MP4 conversion failed.')
+    if output.stat().st_size>budget:raise DriveError('Converted MP4 exceeds the size or free space limit.')
+    if probe(output)[2]+1<duration:raise DriveError('Incomplete MP4 conversion.')
+    return output
+
+def drive_heif(tmp,data):
+    source=tmp/'input.heic'
+    output=tmp/'photo.jpg'
+    source.write_bytes(data)
+    try:
+        proc=subprocess.run(['nice','-n','15','prlimit','--as=402653184','--fsize=26214401','--',
+            'heif-convert','--codec-threads','1','--tile-threads','1','-q','92',str(source),str(output)],
+            cwd=tmp,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
+    except FileNotFoundError:
+        raise DriveError('HEIC converter unavailable on this Pi.')
+    except subprocess.TimeoutExpired:
+        raise DriveError('HEIC to JPEG conversion timed out.')
+    if not output.exists():
+        output=next(iter(sorted(tmp.glob('photo-*.jpg'))),output)
+    if output.exists() and output.stat().st_size>DRIVE_LIMIT:
+        raise DriveError('Converted JPEG exceeds 25 MB.')
+    if proc.returncode or not output.is_file():
+        raise DriveError('HEIC/HEIF conversion failed. Try exporting as JPEG.')
+    return output.read_bytes()
 
 def drive_image(data,suffix):
     expected={'.jpg':'JPEG','.jpeg':'JPEG','.png':'PNG','.bmp':'BMP'}
@@ -126,9 +194,57 @@ def register_drive(ns):
         return json.loads(row[0]) if row else {}
     def key():
         return json.loads(secret.read_bytes()) if secret.exists() else {}
+    def totals(links):
+        with connect() as db:
+            counts=dict(db.execute("SELECT key,value FROM settings WHERE key GLOB 'drive_total_*'"))
+            for fid,info in links.items():
+                k='drive_total_'+fid
+                if k not in counts:
+                    sender='Drive_'+info.get('album',info['name'])
+                    db.execute("INSERT OR IGNORE INTO settings(key,value) SELECT ?,count(*) FROM submissions WHERE sender=?",(k,sender))
+                    counts[k]=db.execute('SELECT value FROM settings WHERE key=?',(k,)).fetchone()[0]
+                info['total']=int(counts[k])
+    def remove_local(db,info,staged):
+        sender='Drive_'+info.get('album',info['name'])
+        album=ns['safe_user_folder'](sender)
+        folder=ns['MEDIA']/album
+        if folder.is_symlink() or folder.is_mount():raise DriveError('Cannot remove a linked or mounted album.')
+        removed=set()
+        rows=db.execute("SELECT id,state,stored_name FROM submissions WHERE sender=? AND state IN ('approved','pending')",(sender,)).fetchall()
+        for row in rows:
+            raw=row['stored_name']
+            pending=row['state']=='pending'
+            base=ns['PENDING'] if pending else folder
+            name=Path(raw).name
+            if not name or name in ('.','..') or raw!=(name if pending else album+'/'+name):continue
+            target=base/name
+            if base.is_symlink() or target.is_symlink():raise DriveError('Cannot remove symbolic links.')
+            if target.exists():
+                if not target.is_file():raise DriveError('Unexpected file type.')
+                temp=ns['ROOT']/('.drive-remove-'+secrets.token_hex(18))
+                target.rename(temp)
+                staged.append((temp,target))
+            db.execute('DELETE FROM submissions WHERE id=?',(row['id'],))
+            if not pending:
+                removed.add(raw)
+                db.execute('DELETE FROM settings WHERE key=?',('video_audio:'+raw,))
+                for table in ('person_tags','face_boxes','scan_queue'):
+                    db.execute(f'DELETE FROM {table} WHERE path=?',(raw,))
+        if removed and folder.is_dir() and not any(folder.iterdir()):
+            removed.add(album)
+            db.execute('DELETE FROM album_priority WHERE path=?',(album,))
+        row=db.execute("SELECT value FROM settings WHERE key='playback_config'").fetchone()
+        if row and removed:
+            cfg=json.loads(row[0])
+            for field in ('manual_order','items','folders','new_albums'):
+                if isinstance(cfg.get(field),list):cfg[field]=[v for v in cfg[field] if v not in removed]
+            db.execute("UPDATE settings SET value=? WHERE key='playback_config'",(json.dumps(cfg),))
+        return folder if album in removed else None
+
     def status():
         with guard:
             links=folders()
+            totals(links)
             with connect() as db:
                 pending=dict(db.execute("SELECT sender,count(*) FROM submissions WHERE state='pending' GROUP BY sender"))
             for info in links.values():
@@ -136,50 +252,87 @@ def register_drive(ns):
                 album=ns['safe_user_folder'](sender)
                 folder=ns['MEDIA']/album
                 info.update(pending=pending.get(sender,0),local=album if folder.is_dir() and not folder.is_symlink() else '')
-            return dict(account=key().get('client_email',''),folders=links,busy=running.locked(),activity=activity.copy())
+            return dict(videoLimit=ns['video_limit_label'](ns['video_limit_mb']()),account=key().get('client_email',''),folders=links,busy=running.locked(),activity=activity.copy())
     def sync():
         if not running.acquire(False):return
         try:
             with guard:
                 credentials=key()
                 links=folders()
+                totals({fid:info.copy() for fid,info in links.items()})
             if not credentials:return
             for fid,info in links.items():
                 if not info['enabled']:continue
-                added=skipped=0
+                added=already=0
+                reasons=[]
+                with connect() as db:
+                    reset=db.execute('SELECT value FROM settings WHERE key=?',('drive_reset_'+fid,)).fetchone()
+                    since=reset[0] if reset else ''
                 message=''
                 try:
                     token=drive_token(credentials)
                     for item in drive_files(token,fid):
                         suffix=Path(item['name']).suffix.lower()
-                        if suffix not in ('.jpg','.jpeg','.png','.bmp') or not 0<int(item.get('size',0))<=DRIVE_LIMIT:
-                            skipped+=1
+                        is_video=suffix in ('.mp4','.mov')
+                        size=int(item.get('size',0))
+                        limit=ns['video_limit_mb']()*1048576 if is_video else DRIVE_LIMIT
+                        def skip(reason):
+                            reasons.append(dict(name=item['name'],reason=reason))
+                        if item.get('mimeType')=='application/vnd.google-apps.folder':
+                            skip('Subfolder. Link it separately to import its files.')
+                            continue
+                        if not is_video and suffix not in ('.jpg','.jpeg','.png','.bmp','.heic','.heif'):
+                            skip('Unsupported file format.')
+                            continue
+                        if size<=0:
+                            skip('File is empty or size unavailable.')
+                            continue
+                        if size>limit:
+                            skip('File exceeds '+ns['video_limit_label'](limit//1048576)+' limit.')
                             continue
                         mid='drive:'+item['id']
                         with connect() as db:
-                            if db.execute('SELECT 1 FROM mail_seen WHERE message_id=?',(mid,)).fetchone():continue
-                        if shutil.disk_usage(ns['MEDIA']).free<512*1024**2:raise DriveError('Less than 512 MB free on this Pi.')
+                            if db.execute('SELECT 1 FROM mail_seen WHERE message_id=? AND received_at>=?',(mid,since)).fetchone():
+                                already+=1
+                                continue
+                        if shutil.disk_usage(ns['MEDIA']).free<512*1024**2+size:
+                            skip('Insufficient space. PhotoView reserves 512 MB.')
+                            continue
                         try:
-                            data=drive_api(token,item['id'],photo=True,alt='media')
+                            with tempfile.TemporaryDirectory(dir=ns['PENDING'],prefix='.drive-') as tmp:
+                                if is_video:
+                                    data=drive_video(token,item,Path(tmp),limit)
+                                    suffix='.mp4'
+                                else:
+                                    data=drive_api(token,item['id'],photo=True,alt='media')
+                                    if len(data)!=size:
+                                        skip('Download size changed. Will retry.')
+                                        continue
+                                    if suffix in ('.heic','.heif'):
+                                        data=drive_heif(Path(tmp),data)
+                                        suffix='.jpg'
+                                    if not drive_image(data,suffix):
+                                        skip('Invalid image, mismatched format or over 50 megapixels.')
+                                        continue
+                                with guard:
+                                    if key()!=credentials or folders().get(fid)!=info:break
+                                    if is_video and max(size,data.stat().st_size)>ns['video_limit_mb']()*1048576:
+                                        raise DriveError('Video exceeds the new Maintenance limit.')
+                                    added+=ns['save_mail_attachments']('Drive_'+info.get('album',info['name']),mid,
+                                        [(Path(item['name']).stem.encode()[:200].decode('utf8','ignore')+suffix,suffix,data)],info['direct'],drive=fid,drive_since=since)
                         except DriveError as exc:
-                            if not str(exc).startswith(('Access denied','Folder or photo')):raise
-                            message='Some photos could not be downloaded. Check permissions.'
-                            skipped+=1
+                            skip(str(exc))
                             continue
-                        if len(data)!=int(item['size']) or not drive_image(data,suffix):
-                            skipped+=1
+                        except (subprocess.TimeoutExpired,ValueError,OSError,http.client.HTTPException) as exc:
+                            skip('Processing failed ('+type(exc).__name__+'). Will retry.')
                             continue
-                        with guard:
-                            if key()!=credentials or folders().get(fid)!=info:break
-                            added+=ns['save_mail_attachments']('Drive_'+info.get('album',info['name']),mid,
-                                [(Path(item['name']).stem.encode()[:200].decode('utf8','ignore')+suffix,suffix,data)],info['direct'],drive=True)
                         if added>=25:
                             message='Batch complete. Remaining photos checked next cycle.'
                             break
                 except DriveError as e:message=str(e)
                 except Exception as e:message='Check failed ('+type(e).__name__+'). Will retry.'
                 with guard:
-                    activity[fid]=dict(at=int(time.time()),added=added,skipped=skipped,message=message)
+                    activity[fid]=dict(at=int(time.time()),added=added,already=already,skipped=len(reasons),reasons=reasons,message=message)
                 if added or message:ns['audit']('google-drive','drive_sync',info['name']+' '+str(added)+' imported. '+message)
         finally:running.release()
     def loop():
@@ -197,6 +350,10 @@ def register_drive(ns):
     def change(req:Request,data:dict,u=Depends(admin)):
         if req.headers.get('x-photoview')!='drive' or u.get('must_change'):raise HTTPException(403,'Admin access required')
         action=data.get('action')
+        purge=action=='remove' and data.get('purge') is True
+        reset=False
+        empty=None
+        staged=[]
         fid=str(data.get('id',''))
         try:
             if action=='connect':
@@ -234,17 +391,40 @@ def register_drive(ns):
                     if any(ns['safe_user_folder'](i.get('album',i['name'])).lower()==album.lower() for i in links.values()):
                         raise DriveError('That album name is already linked. Rename the folder in Google Drive and try again.')
                     links[fid]=dict(name=name,album=album,direct=data.get('direct') is True,enabled=True)
-                elif action in ('direct','enabled','remove') and fid in links:
-                    if action=='remove':
-                        del links[fid]
+                elif action in ('direct','enabled','remove','reimport') and fid in links:
+                    reset=action=='reimport' or (action=='remove' and data.get('reset') is True)
+                    if reset or purge:
+                        if purge and data.get('confirm_local') is not True:raise DriveError('Confirm local photo removal.')
+                        if reset and data.get('confirmed') is not True:raise DriveError('Confirm the history reset first.')
+                        if running.locked():raise DriveError('A check is running. Please retry when it finishes.')
+                        if action=='reimport' and (not key() or not links[fid]['enabled']):
+                            raise DriveError('Connect Google Drive and enable this folder first.')
                         activity.pop(fid,None)
-                    else:links[fid][action]=data.get('value') is True
+                    if action=='remove':
+                        removed_info=links.pop(fid)
+                        activity.pop(fid,None)
+                    elif action!='reimport':links[fid][action]=data.get('value') is True
                 elif action!='sync':raise DriveError('Unknown folder or command.')
-                if action in ('add','remove','direct','enabled'):
-                    with connect() as db:
-                        db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('drive_folders',?)",(json.dumps(links),))
+                if action in ('add','remove','direct','enabled','reimport'):
+                    try:
+                        with connect() as db:
+                            db.execute('BEGIN IMMEDIATE')
+                            if purge:empty=remove_local(db,removed_info,staged)
+                            if reset:
+                                # Limit the reset to this folder, including imports made before folder tracking.
+                                db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",('drive_reset_'+fid,datetime.now(timezone.utc).isoformat()))
+                                db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,0)",('drive_total_'+fid,))
+                            db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('drive_folders',?)",(json.dumps(links),))
+                    except Exception:
+                        for temp,target in reversed(staged):temp.rename(target)
+                        raise
+                    for temp,target in staged:temp.unlink()
+                    if empty:
+                        try:empty.rmdir()
+                        except OSError:pass
+                    if purge:ns['audit'](u['username'],'drive_local_removed',removed_info['name']+' '+str(len(staged))+' files')
                 wake.set()
-            ns['audit'](u['username'],'drive_settings',action)
+            ns['audit'](u['username'],'drive_settings','unlink_reset' if action=='remove' and reset else action)
             return status()
         except DriveError as e:raise HTTPException(400,str(e))
         except Exception:raise HTTPException(502,'Could not complete the request. Check Google access and the Pi connection.')
@@ -254,6 +434,10 @@ def register_drive(ns):
 
 DRIVE_HTML = r"""<section id="integration-drive" role="tabpanel" aria-labelledby="integration-tab-drive" hidden>
 <style>
+#gd-history .gd-skipped{list-style:none;padding:0 14px;border-left:3px solid #e5ac37;max-height:260px;overflow:auto}
+#gd-history .gd-skipped li{display:flex;flex-wrap:wrap;gap:4px 16px;overflow-wrap:anywhere;font-size:14px}
+#gd-history .gd-skipped strong{flex:1 1 220px;min-width:0}
+#gd-history .gd-skipped span{flex:2 1 260px;color:var(--sub)}
 #gd-nav{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:18px}
 #gd-nav button[aria-pressed=false]{background:transparent;color:var(--text);border:1px solid var(--line)}
 #integration-drive [hidden]{display:none!important}
@@ -264,6 +448,12 @@ DRIVE_HTML = r"""<section id="integration-drive" role="tabpanel" aria-labelledby
 #integration-drive li{margin-bottom:10px}
 #integration-settings>.integration-tabs{flex-wrap:wrap}
 </style>
+<dialog id="gd-confirm" style="background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:14px;max-width:min(440px,85vw)">
+<h3 id="gd-title"></h3><p id="gd-explain"></p>
+<label id="gd-choice"><input type="checkbox" id="gd-reset"> Reset import history for this folder</label>
+<p id="gd-local"><label><input id="gd-purge" type="checkbox"> Remove imported photos, videos and pending copies from this Pi</label></p>
+<p id="gd-warning">This resets the folder total. Files still in Drive can import again, including previously blocked files. Keeping local copies may result in duplicates.</p>
+<p><button type="button" id="gd-cancel" autofocus>Cancel</button> <button type="button" id="gd-accept"></button></p></dialog>
 <div id="gd-nav"><button type="button">Connection</button><button type="button">Folders</button><button type="button">Activity</button></div>
 <p id="gd-msg" role="status"></p>
 <div id="gd-connect">
@@ -281,11 +471,11 @@ DRIVE_HTML = r"""<section id="integration-drive" role="tabpanel" aria-labelledby
 <div id="gd-list"></div>
 <form id="gd-form" class="gd-row">
 <label>Google Drive folder link<br><input required id="gd-url" placeholder="https://drive.google.com/…" size="48"></label>
-<label>New photos<br><select id="gd-mode"><option value="review">Needs approval</option><option value="direct">Straight to slideshow</option></select></label>
+<label>New files<br><select id="gd-mode"><option value="review">Needs approval</option><option value="direct">Straight to slideshow</option></select></label>
 <button>Link folder</button></form>
-<p>PhotoView uses the folder name from Google Drive when you link it. Existing photos are included on the first check. Changes apply to future imports. Review photos in Import → Pending approval.</p>
-<p>Only photos directly inside each folder are checked. JPG, PNG and BMP up to 25 MB each. PhotoView imports each Drive file ID once across all folders. Removing a link or deleting a Drive photo keeps local copies.</p></div>
-<div id="gd-activity" hidden><h2>Sync activity</h2><p>Checks every five minutes, up to 25 new photos per folder per check. Latest results since PhotoView started.</p>
+<p>PhotoView uses the folder name from Google Drive when you link it. Existing files are included on the first check. Changes apply to future imports. Review files in Import → Pending approval.</p>
+<p>Only files directly inside the folder are checked. JPG, PNG, BMP, HEIC and HEIF up to 25 MB each. HEIC and HEIF are saved as JPEG. MP4 and MOV up to <strong id="gd-limit">the Maintenance limit</strong> each. MOV files are saved as MP4. Removing a link or deleting a Drive file keeps local copies.</p></div>
+<div id="gd-activity" hidden><h2>Sync activity</h2><p>Checks every five minutes, up to 25 new files per folder per check. Totals include files sent for approval and remain after a restart.</p>
 <button type="button" id="gd-sync">Check now</button><div id="gd-history"></div></div>
 <script>(()=>{
 const el=id=>document.getElementById('gd-'+id),nav=[...el('nav').children],panels=['connect','family','activity'];
@@ -293,7 +483,22 @@ let selected=false,working=false;
 function show(i){selected=true;nav.forEach((b,j)=>{b.setAttribute('aria-pressed',String(i===j));el(panels[j]).hidden=i!==j})}
 nav.forEach((b,i)=>b.onclick=()=>{show(i);request()});
 function node(tag,text,parent){let n=document.createElement(tag);n.textContent=text;parent.append(n);return n}
+function confirmFolder(id,f,action){
+ const unlink=action==='remove',dialog=el('confirm'),box=el('reset');
+ el('title').textContent=(unlink?'Unlink ':'Re-import files from ')+f.name+'?';
+ el('explain').textContent=unlink?'Local files and pending approvals will stay on this Pi.':'Reset import history and check this folder again. Files will '+(f.direct?'go straight into the slideshow.':'go to Pending approval.');
+ el('choice').hidden=!unlink;box.checked=!unlink;
+ const purge=el('purge');purge.checked=false;el('local').hidden=!unlink;
+ purge.onchange=()=>{el('explain').textContent=purge.checked?'Permanently delete this folder’s imported files in its local album and its pending copies. Other files, moved files and Google Drive originals stay intact.':'Local files and pending approvals will stay on this Pi.';
+ box.onchange()};
+ box.onchange=()=>{el('warning').hidden=!box.checked;el('accept').textContent=unlink?(purge.checked?'Unlink and delete local files':box.checked?'Unlink and reset':'Unlink'):'Reset and re-import'};
+ box.onchange();
+ el('cancel').onclick=()=>dialog.close();
+ el('accept').onclick=()=>{if(working)return;dialog.close();request({action,id,reset:box.checked,confirmed:box.checked,purge:purge.checked,confirm_local:purge.checked})};
+ dialog.showModal()
+}
 function render(x){
+ el('limit').textContent=x.videoLimit;
  if(!selected)show(x.account?1:0);
  el('account').textContent=x.account?'Connected as '+x.account:'No account connected';
  el('setup').hidden=!!x.account;el('disconnect').hidden=!x.account;
@@ -316,8 +521,18 @@ function render(x){
   mode.onchange=()=>request({action:'direct',id,value:mode.value==='direct'});
   let label=node('label',' Enabled',row),cb=document.createElement('input');cb.type='checkbox';cb.checked=f.enabled;label.prepend(cb);
   cb.onchange=()=>request({action:'enabled',id,value:cb.checked});
-  let del=node('button','Unlink',row);del.type='button';del.onclick=()=>{if(confirm('Unlink '+f.name+'? Imported photos will stay on the Pi.'))request({action:'remove',id})};
-  let s=x.activity[id];node('p',f.name+' · '+(!x.account?'Disconnected':!f.enabled?'Paused':s?new Date(s.at*1000).toLocaleString()+' · '+s.added+' imported · '+s.skipped+' skipped '+s.message:'Waiting for first check'),el('history'));
+  let retry=node('button','Re-import files',row);retry.type='button';retry.disabled=!x.account||!f.enabled;
+  retry.onclick=()=>confirmFolder(id,f,'reimport');
+  let del=node('button','Unlink',row);del.type='button';del.onclick=()=>confirmFolder(id,f,'remove');
+  let s=x.activity[id];node('p',f.name+' · '+(!x.account?'Disconnected':!f.enabled?'Paused':s?new Date(s.at*1000).toLocaleString()+' · '+s.added+' imported · '+s.already+' already imported · '+s.skipped+' skipped '+s.message:'Waiting for first check'),el('history'));
+  node('strong',' · Total imported: '+f.total,el('history').lastElementChild);
+  if(x.account&&f.enabled&&s?.reasons?.length){
+   const list=node('ul','',el('history'));list.className='gd-skipped';
+   for(const detail of s.reasons){
+    const line=node('li','',list);
+    node('strong',detail.name,line);node('span',detail.reason,line);
+   }
+  }
  }
 }
 async function request(data){
@@ -329,13 +544,13 @@ async function request(data){
  try{
  const r=await fetch('/api/drive',data?{method:'POST',headers:{'Content-Type':'application/json','X-PhotoView':'drive'},body:JSON.stringify(data)}:{cache:'no-store'});
  const result=await r.json();if(!r.ok)throw Error(result.detail||'Request failed');x=result;
- if(data){el('msg').textContent=data.action==='sync'?'Check requested.':'Saved.';if(data.action==='add')el('form').reset();if(data.action==='connect')show(1);if(data.action==='sync'||data.action==='add')setTimeout(()=>request(),1500)}
+ if(data){el('msg').textContent=data.action==='reimport'?'Re-import requested. See Activity for results.':data.action==='sync'?'Check requested.':'Saved.';if(data.action==='add')el('form').reset();if(data.action==='connect')show(1);if(data.action==='reimport')show(2);if(['sync','add','reimport'].includes(data.action))setTimeout(()=>request(),1500)}
  }catch(e){el('msg').textContent=e.message;if(data)setTimeout(()=>request(),500)}
  finally{working=false;if(data)controls.forEach((c,i)=>c.disabled=disabled[i]);if(x)render(x)}
 }
 el('form').onsubmit=e=>{e.preventDefault();request({action:'add',id:el('url').value,direct:el('mode').value==='direct'})};
 el('link').onclick=async()=>{if(location.protocol!=='https:'){el('msg').textContent='Open PhotoView over HTTPS before connecting.';return}try{const file=el('key').files[0];if(!file||file.size>16384)throw Error();const key=JSON.parse(await file.text());el('key').value='';request({action:'connect',key})}catch{el('msg').textContent='Select a valid service account JSON key.'}};
-el('disconnect').onclick=()=>{if(confirm('Remove the saved key and stop imports? Folder links and local photos will stay.'))request({action:'disconnect'})};
+el('disconnect').onclick=()=>{if(confirm('Remove the saved key and stop imports? Folder links and local files will stay.'))request({action:'disconnect'})};
 el('sync').onclick=()=>request({action:'sync'});
 setInterval(()=>{if(!document.hidden&&!el('activity').hidden&&!document.getElementById('integration-drive').hidden)request()},5000);
 request()
