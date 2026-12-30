@@ -1,5 +1,11 @@
 # Changes
 
+## 0.9.33.123
+
+- Integration now includes Google Drive with Connection, Folders and Activity tabs. Link a shared folder by URL. Choose direct slideshow import or pending approval for each folder.
+- Images shows a Google Drive icon and the original folder name. The Folders tab links to Drive, the local album once available and the shared approval queue with a per-folder count.
+- Maintenance saves GitHub preferences automatically. Check now starts an immediate check. Restart PhotoView sits above the grouped notes. Empty downloads are hidden.
+
 ## 0.9.33.122
 
 - A yellow badge beside Import shows Admins and Photo managers how many submissions need approval. It refreshes every 10 seconds while the page is visible and disappears when the queue is empty.

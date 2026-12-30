@@ -14,9 +14,336 @@ from PIL import Image
 
 KEY = 'group_upload_link'
 LIMIT = 25 * 1024 * 1024
+# Google Drive uses a dedicated service account shared as Viewer on each folder.
+import base64
+import re
+import http.client
+from urllib.parse import urlencode
+from datetime import datetime, timezone
+
+DRIVE_LIMIT = 25 * 1024 * 1024
+
+class DriveError(Exception):
+    pass
+
+def google_request(path, token=None, body=None, photo=False):
+    host = 'www.googleapis.com' if token else 'oauth2.googleapis.com'
+    conn = http.client.HTTPSConnection(host, timeout=20)
+    headers = {'Authorization':'Bearer '+token} if token else {'Content-Type':'application/x-www-form-urlencoded'}
+    try:
+        conn.request('POST' if body else 'GET',path,body,headers)
+        response=conn.getresponse()
+        if response.status!=200:
+            if response.status==403 and token:
+                try:
+                    error=json.loads(response.read(32768))['error']
+                    reasons=[d.get('reason','') for d in error.get('details',[])+error.get('errors',[])]
+                except (ValueError,KeyError,TypeError,AttributeError):
+                    reasons=[]
+                if 'SERVICE_DISABLED' in reasons or 'accessNotConfigured' in reasons:
+                    raise DriveError('Google Drive API is disabled or not yet active. Enable it in this project, wait a few minutes and retry.')
+                reason=next((r for r in reasons if isinstance(r,str) and re.fullmatch('[A-Za-z0-9_]{1,80}',r)), 'forbidden')
+                raise DriveError('Access denied by Google Drive (403, '+reason+').')
+            raise DriveError({
+                400:'Google rejected the request. Check the key and Pi clock.',
+                401:'Google authentication expired. Try again.',
+                403:'Access denied. Check Drive API, sharing and download permissions.',
+                404:'Folder or photo unavailable. Check the link and Viewer access.',
+                429:'Google request limit reached. Try again later.'
+            }.get(response.status,'Google request failed (HTTP %s)'%response.status))
+        limit=DRIVE_LIMIT if photo else 2*1024*1024
+        data=response.read(limit+1)
+        if len(data)>limit: raise DriveError('Download exceeds the size limit.')
+        return data if photo else json.loads(data)
+    finally:
+        conn.close()
+
+def drive_token(key):
+    from cryptography.hazmat.primitives import hashes,serialization
+    from cryptography.hazmat.primitives.asymmetric import padding,rsa
+    def encode(data):
+        return base64.urlsafe_b64encode(data).rstrip(b'=')
+    def part(obj):
+        return encode(json.dumps(obj).encode())
+    try:
+        email=key['client_email']
+        if key['type']!='service_account' or not re.fullmatch(r'[\w.-]+@[\w.-]+\.gserviceaccount\.com',email):raise ValueError()
+        signer=serialization.load_pem_private_key(key['private_key'].encode(),password=None)
+        if not isinstance(signer,rsa.RSAPrivateKey):raise ValueError()
+    except Exception:
+        raise DriveError('Choose a Google service account JSON key.')
+    now=int(time.time())
+    claims=dict(iss=email,scope='https://www.googleapis.com/auth/drive.readonly',
+                aud='https://oauth2.googleapis.com/token',iat=now,exp=now+3600)
+    msg=part(dict(alg='RS256',typ='JWT'))+b'.'+part(claims)
+    jwt=msg+b'.'+encode(signer.sign(msg,padding.PKCS1v15(),hashes.SHA256()))
+    return google_request('/token',body=urlencode(dict(grant_type='urn:ietf:params:oauth:grant-type:jwt-bearer',assertion=jwt)))['access_token']
+
+def drive_api(token,ident='',photo=False,**params):
+    if ident and not re.fullmatch('[A-Za-z0-9_-]+',ident):raise DriveError('Invalid Drive ID.')
+    path='/drive/v3/files'+('/'+ident if ident else '')
+    return google_request(path+'?'+urlencode(dict(supportsAllDrives='true',**params)),token,photo=photo)
+
+def drive_folder(token,fid):
+    info=drive_api(token,fid,fields='name,mimeType,trashed,capabilities(canListChildren)')
+    if info.get('trashed') or info.get('mimeType')!='application/vnd.google-apps.folder' or not info.get('capabilities',{}).get('canListChildren'):
+        raise DriveError('Choose a readable Google Drive folder.')
+
+    return info['name']
+
+def drive_files(token,fid):
+    drive_folder(token,fid)
+    page=''
+    while True:
+        result=drive_api(token,q="'%s' in parents and trashed = false"%fid,
+            fields='nextPageToken,files(id,name,size,mimeType)',pageSize=100,
+            includeItemsFromAllDrives='true',**({'pageToken':page} if page else {}))
+        yield from result.get('files',[])
+        page=result.get('nextPageToken')
+        if not page:return
+
+def drive_image(data,suffix):
+    expected={'.jpg':'JPEG','.jpeg':'JPEG','.png':'PNG','.bmp':'BMP'}
+    if suffix not in expected:return False
+    try:
+        with Image.open(io.BytesIO(data),formats=[expected[suffix]]) as im:
+            if im.width*im.height>50000000:return False
+            im.verify()
+        return True
+    except Exception:return False
+
+def register_drive(ns):
+    import os
+    app,admin,connect=ns['app'],ns['require_admin'],ns['connect']
+    secret=ns['ROOT']/'.maintenance'/'drive-service.json'
+    guard=threading.RLock()
+    running=threading.Lock()
+    activity={}
+    wake=threading.Event()
+    def folders():
+        with connect() as db:
+            row=db.execute("SELECT value FROM settings WHERE key='drive_folders'").fetchone()
+        return json.loads(row[0]) if row else {}
+    def key():
+        return json.loads(secret.read_bytes()) if secret.exists() else {}
+    def status():
+        with guard:
+            links=folders()
+            with connect() as db:
+                pending=dict(db.execute("SELECT sender,count(*) FROM submissions WHERE state='pending' GROUP BY sender"))
+            for info in links.values():
+                sender='Drive_'+info.get('album',info['name'])
+                album=ns['safe_user_folder'](sender)
+                folder=ns['MEDIA']/album
+                info.update(pending=pending.get(sender,0),local=album if folder.is_dir() and not folder.is_symlink() else '')
+            return dict(account=key().get('client_email',''),folders=links,busy=running.locked(),activity=activity.copy())
+    def sync():
+        if not running.acquire(False):return
+        try:
+            with guard:
+                credentials=key()
+                links=folders()
+            if not credentials:return
+            for fid,info in links.items():
+                if not info['enabled']:continue
+                added=skipped=0
+                message=''
+                try:
+                    token=drive_token(credentials)
+                    for item in drive_files(token,fid):
+                        suffix=Path(item['name']).suffix.lower()
+                        if suffix not in ('.jpg','.jpeg','.png','.bmp') or not 0<int(item.get('size',0))<=DRIVE_LIMIT:
+                            skipped+=1
+                            continue
+                        mid='drive:'+item['id']
+                        with connect() as db:
+                            if db.execute('SELECT 1 FROM mail_seen WHERE message_id=?',(mid,)).fetchone():continue
+                        if shutil.disk_usage(ns['MEDIA']).free<512*1024**2:raise DriveError('Less than 512 MB free on this Pi.')
+                        try:
+                            data=drive_api(token,item['id'],photo=True,alt='media')
+                        except DriveError as exc:
+                            if not str(exc).startswith(('Access denied','Folder or photo')):raise
+                            message='Some photos could not be downloaded. Check permissions.'
+                            skipped+=1
+                            continue
+                        if len(data)!=int(item['size']) or not drive_image(data,suffix):
+                            skipped+=1
+                            continue
+                        with guard:
+                            if key()!=credentials or folders().get(fid)!=info:break
+                            added+=ns['save_mail_attachments']('Drive_'+info.get('album',info['name']),mid,
+                                [(Path(item['name']).stem.encode()[:200].decode('utf8','ignore')+suffix,suffix,data)],info['direct'],drive=True)
+                        if added>=25:
+                            message='Batch complete. Remaining photos checked next cycle.'
+                            break
+                except DriveError as e:message=str(e)
+                except Exception as e:message='Check failed ('+type(e).__name__+'). Will retry.'
+                with guard:
+                    activity[fid]=dict(at=int(time.time()),added=added,skipped=skipped,message=message)
+                if added or message:ns['audit']('google-drive','drive_sync',info['name']+' '+str(added)+' imported. '+message)
+        finally:running.release()
+    def loop():
+        wake.wait(30)
+        while True:
+            wake.clear()
+            try:
+                if secret.exists():sync()
+            except Exception:pass
+            wake.wait(300)
+    @app.get('/api/drive')
+    def get_drive(u=Depends(admin)):
+        return status()
+    @app.post('/api/drive')
+    def change(req:Request,data:dict,u=Depends(admin)):
+        if req.headers.get('x-photoview')!='drive' or u.get('must_change'):raise HTTPException(403,'Admin access required')
+        action=data.get('action')
+        fid=str(data.get('id',''))
+        try:
+            if action=='connect':
+                candidate=data.get('key')
+                if len(json.dumps(candidate))>16384:raise DriveError('Key file too large.')
+                token=drive_token(candidate)
+                try:
+                    drive_api(token,pageSize=1,fields='files(id)')
+                except DriveError as exc:
+                    project=candidate['client_email'].split('@')[1].split('.')[0]
+                    raise DriveError('Service account project '+project+' — '+str(exc)) from None
+            if action=='add':
+                match=re.fullmatch(r'(?:https://drive\.google\.com/drive/(?:u/\d+/)?folders/)?([\w-]{10,150})/?(?:[?#].*)?',fid.strip(),re.ASCII)
+                if not match:raise DriveError('Paste a Google Drive folder link or ID.')
+                fid=match[1]
+                credentials=key()
+                if not credentials:raise DriveError('Connect a service account first.')
+                name=drive_folder(drive_token(credentials),fid)
+                album=ns['safe_user_folder'](name)[:96]
+                if not album.strip('_.-'):album='Folder_'+fid[-10:]
+            with guard:
+                links=folders()
+                if action=='connect':
+                    secret.parent.mkdir(exist_ok=True)
+                    tmp=secret.with_suffix('.'+secrets.token_hex(8))
+                    with os.fdopen(os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),'w') as out:
+                        json.dump({k:candidate[k] for k in ('type','client_email','private_key')},out)
+                    tmp.replace(secret)
+                elif action=='disconnect':
+                    secret.unlink(missing_ok=True)
+                    activity.clear()
+                elif action=='add':
+                    if key()!=credentials:raise DriveError('Account changed. Try again.')
+                    if fid in links:raise DriveError('That Google Drive folder is already linked.')
+                    if any(ns['safe_user_folder'](i.get('album',i['name'])).lower()==album.lower() for i in links.values()):
+                        raise DriveError('That album name is already linked. Rename the folder in Google Drive and try again.')
+                    links[fid]=dict(name=name,album=album,direct=data.get('direct') is True,enabled=True)
+                elif action in ('direct','enabled','remove') and fid in links:
+                    if action=='remove':
+                        del links[fid]
+                        activity.pop(fid,None)
+                    else:links[fid][action]=data.get('value') is True
+                elif action!='sync':raise DriveError('Unknown folder or command.')
+                if action in ('add','remove','direct','enabled'):
+                    with connect() as db:
+                        db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('drive_folders',?)",(json.dumps(links),))
+                wake.set()
+            ns['audit'](u['username'],'drive_settings',action)
+            return status()
+        except DriveError as e:raise HTTPException(400,str(e))
+        except Exception:raise HTTPException(502,'Could not complete the request. Check Google access and the Pi connection.')
+    threading.Thread(target=loop,name='drive-import',daemon=True).start()
+    ns['drive_sync']=sync
+
+
+DRIVE_HTML = r"""<section id="integration-drive" role="tabpanel" aria-labelledby="integration-tab-drive" hidden>
+<style>
+#gd-nav{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:18px}
+#gd-nav button[aria-pressed=false]{background:transparent;color:var(--text);border:1px solid var(--line)}
+#integration-drive [hidden]{display:none!important}
+.gd-row{display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:15px 0;border-top:1px solid var(--line)}
+.gd-row strong{flex:1;min-width:140px;overflow-wrap:anywhere}
+#integration-drive input{max-width:100%;box-sizing:border-box}
+#integration-drive p{overflow-wrap:anywhere}
+#integration-drive li{margin-bottom:10px}
+#integration-settings>.integration-tabs{flex-wrap:wrap}
+</style>
+<div id="gd-nav"><button type="button">Connection</button><button type="button">Folders</button><button type="button">Activity</button></div>
+<p id="gd-msg" role="status"></p>
+<div id="gd-connect">
+<h2>Google Drive</h2><p id="gd-account"></p>
+<div id="gd-setup"><ol>
+<li>In <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">Google Cloud</a>, choose or create a project and enable Google Drive API.</li>
+<li>Create a dedicated <a href="https://console.cloud.google.com/iam-admin/serviceaccounts" target="_blank" rel="noopener">service account</a> without project roles. Open it and choose Keys → Add key → Create new key → JSON.</li>
+<li>On a trusted HTTPS connection, select that private JSON file below. Keep it private. PhotoView stores it on this Pi for unattended read-only imports.</li>
+</ol><input type="file" accept=".json" id="gd-key"> <button id="gd-link" type="button">Connect</button></div>
+<button id="gd-disconnect" type="button" hidden>Disconnect</button>
+<p>Share each family folder with the service account as Viewer. Give family members Editor access only to their own folders. Then open Folders to paste each folder link.</p>
+</div>
+<div id="gd-family" hidden><h2>Folders</h2>
+<p id="gd-share"></p>
+<div id="gd-list"></div>
+<form id="gd-form" class="gd-row">
+<label>Google Drive folder link<br><input required id="gd-url" placeholder="https://drive.google.com/…" size="48"></label>
+<label>New photos<br><select id="gd-mode"><option value="review">Needs approval</option><option value="direct">Straight to slideshow</option></select></label>
+<button>Link folder</button></form>
+<p>PhotoView uses the folder name from Google Drive when you link it. Existing photos are included on the first check. Changes apply to future imports. Review photos in Import → Pending approval.</p>
+<p>Only photos directly inside each folder are checked. JPG, PNG and BMP up to 25 MB each. PhotoView imports each Drive file ID once across all folders. Removing a link or deleting a Drive photo keeps local copies.</p></div>
+<div id="gd-activity" hidden><h2>Sync activity</h2><p>Checks every five minutes, up to 25 new photos per folder per check. Latest results since PhotoView started.</p>
+<button type="button" id="gd-sync">Check now</button><div id="gd-history"></div></div>
+<script>(()=>{
+const el=id=>document.getElementById('gd-'+id),nav=[...el('nav').children],panels=['connect','family','activity'];
+let selected=false,working=false;
+function show(i){selected=true;nav.forEach((b,j)=>{b.setAttribute('aria-pressed',String(i===j));el(panels[j]).hidden=i!==j})}
+nav.forEach((b,i)=>b.onclick=()=>{show(i);request()});
+function node(tag,text,parent){let n=document.createElement(tag);n.textContent=text;parent.append(n);return n}
+function render(x){
+ if(!selected)show(x.account?1:0);
+ el('account').textContent=x.account?'Connected as '+x.account:'No account connected';
+ el('setup').hidden=!!x.account;el('disconnect').hidden=!x.account;
+ el('share').textContent=x.account?'Share each folder as Viewer with '+x.account:'Connect a Google service account first.';
+ el('form').hidden=!x.account;el('sync').disabled=!x.account||x.busy;
+ el('sync').textContent=x.busy?'Checking…':'Check now';
+ el('list').replaceChildren();el('history').replaceChildren();
+ if(!Object.keys(x.folders).length)el('history').textContent='No folders linked yet.';
+ for(const [id,f] of Object.entries(x.folders)){
+  let row=node('div','',el('list'));row.className='gd-row';
+  let a=node('a',f.name,node('strong','',row));a.href='https://drive.google.com/drive/folders/'+encodeURIComponent(id);a.target='_blank';a.rel='noopener';
+  a.className='gd-drive';a.title='Open in Google Drive';
+  if(f.local)node('a','Images',row).href='/database#album-'+encodeURIComponent(f.local);
+  if(!f.direct||f.pending){
+   const queue=node('a','Pending approval'+(f.pending?' ('+f.pending+')':''),row);
+   queue.href='/import#tab-pending';queue.title='Open the approval queue for all folders';
+  }
+  let mode=node('select','',row);mode.setAttribute('aria-label',f.name+' approval');
+  mode.add(new Option('Needs approval','review'));mode.add(new Option('Straight to slideshow','direct'));mode.selectedIndex=f.direct?1:0;
+  mode.onchange=()=>request({action:'direct',id,value:mode.value==='direct'});
+  let label=node('label',' Enabled',row),cb=document.createElement('input');cb.type='checkbox';cb.checked=f.enabled;label.prepend(cb);
+  cb.onchange=()=>request({action:'enabled',id,value:cb.checked});
+  let del=node('button','Unlink',row);del.type='button';del.onclick=()=>{if(confirm('Unlink '+f.name+'? Imported photos will stay on the Pi.'))request({action:'remove',id})};
+  let s=x.activity[id];node('p',f.name+' · '+(!x.account?'Disconnected':!f.enabled?'Paused':s?new Date(s.at*1000).toLocaleString()+' · '+s.added+' imported · '+s.skipped+' skipped '+s.message:'Waiting for first check'),el('history'));
+ }
+}
+async function request(data){
+ if(working)return;working=true;
+ const controls=[...document.querySelectorAll('#integration-drive button,#integration-drive input,#integration-drive select')];
+ const disabled=controls.map(c=>c.disabled);
+ if(data){controls.forEach(c=>c.disabled=true);el('msg').textContent='Please wait…'}
+ let x;
+ try{
+ const r=await fetch('/api/drive',data?{method:'POST',headers:{'Content-Type':'application/json','X-PhotoView':'drive'},body:JSON.stringify(data)}:{cache:'no-store'});
+ const result=await r.json();if(!r.ok)throw Error(result.detail||'Request failed');x=result;
+ if(data){el('msg').textContent=data.action==='sync'?'Check requested.':'Saved.';if(data.action==='add')el('form').reset();if(data.action==='connect')show(1);if(data.action==='sync'||data.action==='add')setTimeout(()=>request(),1500)}
+ }catch(e){el('msg').textContent=e.message;if(data)setTimeout(()=>request(),500)}
+ finally{working=false;if(data)controls.forEach((c,i)=>c.disabled=disabled[i]);if(x)render(x)}
+}
+el('form').onsubmit=e=>{e.preventDefault();request({action:'add',id:el('url').value,direct:el('mode').value==='direct'})};
+el('link').onclick=async()=>{if(location.protocol!=='https:'){el('msg').textContent='Open PhotoView over HTTPS before connecting.';return}try{const file=el('key').files[0];if(!file||file.size>16384)throw Error();const key=JSON.parse(await file.text());el('key').value='';request({action:'connect',key})}catch{el('msg').textContent='Select a valid service account JSON key.'}};
+el('disconnect').onclick=()=>{if(confirm('Remove the saved key and stop imports? Folder links and local photos will stay.'))request({action:'disconnect'})};
+el('sync').onclick=()=>request({action:'sync'});
+setInterval(()=>{if(!document.hidden&&!el('activity').hidden&&!document.getElementById('integration-drive').hidden)request()},5000);
+request()
+})()</script></section>"""
 
 
 def register(ns):
+    register_drive(ns)
     app, connect = ns['app'], ns['connect']
     admin, current = ns['require_admin'], ns['current_user']
     lock = threading.Lock()
@@ -121,7 +448,7 @@ def register(ns):
         if user.get('role') == 'Admin' and not user.get('must_change'):
             if title == 'Integration':
                 content = content.replace('<h2>Email inbox</h2>', '<h2>Email inbox</h2>' + EMAIL_HELP, 1)
-                content = INTEGRATION_TABS_START + content + '</section><section id="integration-whatsapp" role="tabpanel" aria-labelledby="integration-tab-whatsapp" hidden>' + ADMIN_HTML.replace('</h2>', '</h2>' + WHATSAPP_HELP, 1) + '</section></div>' + INTEGRATION_TABS_SCRIPT
+                content = INTEGRATION_TABS_START + content + '</section><section id="integration-whatsapp" role="tabpanel" aria-labelledby="integration-tab-whatsapp" hidden>' + ADMIN_HTML.replace('</h2>', '</h2>' + WHATSAPP_HELP, 1) + '</section>' + DRIVE_HTML + '</div>' + INTEGRATION_TABS_SCRIPT
             if title == 'Images':
                 content += SHARE_HTML
         return original_page(title, content, user)
@@ -173,11 +500,12 @@ INTEGRATION_TABS_START = '''<div id="integration-settings"><style>
 </style><div class="integration-tabs" role="tablist" aria-label="Integration services">
 <button id="integration-tab-email" type="button" role="tab" aria-controls="integration-email" aria-selected="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 6 9 7 9-7"/></svg>Email</button>
 <button id="integration-tab-whatsapp" type="button" role="tab" aria-controls="integration-whatsapp" aria-selected="false" tabindex="-1">Local URL</button>
+<button id="integration-tab-drive" type="button" role="tab" aria-controls="integration-drive" aria-selected="false" tabindex="-1">Google Drive</button>
 </div><section id="integration-email" role="tabpanel" aria-labelledby="integration-tab-email">'''
 
 INTEGRATION_TABS_SCRIPT = '''<script>(()=>{
 const root=document.getElementById('integration-settings'),tabs=[...root.querySelectorAll('[role=tab]')];
-function select(name,focus=false){if(!['email','whatsapp'].includes(name))name='email';for(const tab of tabs){const active=tab.id==='integration-tab-'+name;tab.setAttribute('aria-selected',String(active));tab.tabIndex=active?0:-1;document.getElementById(tab.getAttribute('aria-controls')).hidden=!active;if(active&&focus)tab.focus()}try{sessionStorage.setItem('photoview.integration.tab',name)}catch{}}
+function select(name,focus=false){if(!['email','whatsapp','drive'].includes(name))name='email';for(const tab of tabs){const active=tab.id==='integration-tab-'+name;tab.setAttribute('aria-selected',String(active));tab.tabIndex=active?0:-1;document.getElementById(tab.getAttribute('aria-controls')).hidden=!active;if(active&&focus)tab.focus()}try{sessionStorage.setItem('photoview.integration.tab',name)}catch{}}
 for(const [index,tab] of tabs.entries()){tab.onclick=()=>select(tab.id.replace('integration-tab-',''));tab.onkeydown=e=>{let next;if(e.key==='ArrowRight')next=(index+1)%tabs.length;else if(e.key==='ArrowLeft')next=(index+tabs.length-1)%tabs.length;else if(e.key==='Home')next=0;else if(e.key==='End')next=tabs.length-1;else return;e.preventDefault();select(tabs[next].id.replace('integration-tab-',''),true)}}
 let saved='email';try{saved=sessionStorage.getItem('photoview.integration.tab')||'email'}catch{}select(saved);
 })();</script>'''

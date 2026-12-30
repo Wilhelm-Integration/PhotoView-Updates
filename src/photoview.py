@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.122"
+VERSION = "0.9.33.123"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -500,6 +500,12 @@ button:hover{filter:brightness(1.1)}button:disabled{opacity:.55}.delete-file{col
 .signin{margin:0;display:grid;place-items:center}.signin form{border-radius:22px;padding:30px;width:min(400px,90vw);box-sizing:border-box}.signin .brand{padding:0}.signin h1{font-size:26px}
 @media(max-width:980px){.mobile-brand{display:block}.settings-card label{margin:6px 6px 6px 0}body:not(.signin){padding:0}nav{position:static;width:100%;flex-direction:row;padding:5px 0 12px;background:none;border:0;margin-bottom:10px}nav .brand,nav small,nav .version{display:none}nav a{padding:9px;gap:6px}nav a.active{order:-1}header{padding-top:18px}main{padding-top:0}.account{order:0;width:auto}.account>div{display:none}.account-menu .avatar{width:42px;height:42px}header h1{font-size:24px}.database-layout{grid-template-columns:1fr}.database-preview-panel{position:static}article{padding:0}}
 '''
+THEME_CSS+="""
+#gd-list .gd-drive::before, .database-folders summary[data-provider="google-drive"]>span:first-of-type::before{
+ content:"";display:inline-block;width:19px;height:17px;margin-right:7px;vertical-align:-3px;
+ background:center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 26'%3E%3Cpath fill='%2334a853' d='M0 17L10 0H20L5 26Z'/%3E%3Cpath fill='%23fbbc04' d='M10 0H20L30 17H20Z'/%3E%3Cpath fill='%234285f4' d='M5 26L10 17H30L25 26Z'/%3E%3Cpath fill='%230f9d58' d='M10 0H20L15 8.5Z'/%3E%3Cpath fill='%23ea4335' d='M20 17H30L25 26Z'/%3E%3Cpath fill='%231967d2' d='M0 17H10L5 26Z'/%3E%3C/svg%3E");
+}
+"""
 THEME_CSS+='.database-folders details>summary:hover{background:#ffe58c!important}.database-folders details>summary:before{color:#6a4c00!important}'
 THEME_CSS+='.database-layout{grid-template-columns:minmax(0,1fr) clamp(260px,24vw,360px)}\n.database-folders details>summary{background:#f6cf55!important;color:#352700!important;border:1px solid #bd901b;border-radius:8px;margin:5px 0;cursor:pointer;padding:12px 6px;font-weight:600;overflow-wrap:anywhere}\n.database-folders details+details{border-top:1px solid var(--line)}\n.database-folders details details{border-left:2px solid var(--line);padding-left:9px}\n.media-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,164px),1fr));gap:14px;margin:6px 0 20px;padding:0;list-style:none}\n.media-grid .media-entry{min-width:0;overflow:hidden;background:var(--field);border:1px solid var(--line);padding:0;border-radius:13px;color:var(--text);display:flex;flex-direction:column}\n.media-grid .media-entry:is(:hover,:focus-within){border-color:var(--accent);box-shadow:0 3px 14px #0002}\n.tile-photo{position:relative;display:grid;place-items:center;aspect-ratio:4/3;overflow:hidden;background:#111822;color:white}\n.tile-photo img{width:100%;height:100%;position:absolute;object-fit:cover;pointer-events:none}\n.tile-photo span{position:absolute;bottom:8px;right:8px;background:#000a;padding:3px 8px;border-radius:6px;font-size:11px;font-weight:600}\n.media-grid .media-entry input.playlist-item{position:absolute;z-index:1;left:9px;top:9px;margin:0;width:20px;height:20px;box-shadow:0 0 0 3px #1117;border-radius:4px;cursor:pointer}\n.tile-info{padding:10px 11px 6px;min-width:0}\n.tile-info small{display:block;font-size:15px;font-weight:700;line-height:1.35;color:var(--accent);white-space:normal;overflow-wrap:anywhere}.tile-info:has(small:empty){display:none}.tile-tools:empty{display:none}.tile-tools{display:flex;align-items:center;justify-content:space-between;gap:7px;margin:auto 7px 8px;font-size:13px}.tile-tools button.delete-file{margin:0!important;padding:5px 7px!important;font-size:12px}\n@media(max-width:1100px){.database-layout{grid-template-columns:1fr}.database-preview-panel{position:static}}\n@media(max-width:580px){.media-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.tile-tools{margin:0 7px 8px;font-size:12px}.tile-info{padding:8px}.tile-tools button.delete-file{padding:6px!important}.database-folders details details{padding-left:3px}}\n@media(max-width:340px){.media-grid{grid-template-columns:1fr}}'
 THEME_CSS+='''
@@ -739,7 +745,7 @@ def restart_application(req:Request,u=Depends(require_admin)):
         raise
 
 
-APPLICATION_RESTART_HTML=r'''<section class="database-tools"><h3>Restart application</h3><p>Restart PhotoView without rebooting the Pi. Photos, folders, settings and your sign-in are kept. Finish or cancel USB imports and maintenance tasks first.</p><button type="button" id="restart-photoview">Restart PhotoView</button><p id="restart-photoview-status" role="status"></p></section>
+APPLICATION_RESTART_HTML=r'''<section class="database-tools"><h3>Restart application</h3><button type="button" id="restart-photoview">Restart PhotoView</button><p id="restart-photoview-status" role="status"></p></section>
 <script>
 (()=>{
  const button=document.getElementById('restart-photoview'),status=document.getElementById('restart-photoview-status');
@@ -944,7 +950,7 @@ def video_limit_panel():
 <label for="video-limit"><strong>Video upload limit</strong> (MB per file)</label>
 <input data-lpignore="true" autocomplete="off" id="video-limit" type="number" min="1" max="5120" step="1" required value="VALUE_MB" style="width:8em" list="video-sizes">
 <datalist id="video-sizes"><option value="500">Default</option><option value="1024">1 GB</option><option value="2048">2 GB</option><option value="3072">3 GB</option><option value="4096">4 GB</option><option value="5120">5 GB</option></datalist>
-<small>1–5120 MB (5 GB). Applies to Import → Upload. Photos stay at 25 MB.</small>
+
 <span id="video-limit-status" role="status"></span></div>
 <script>(()=>{const field=document.getElementById('video-limit'),status=document.getElementById('video-limit-status');
 let saved=field.value;
@@ -4202,7 +4208,7 @@ document.getElementById('change-password').onsubmit=async function(e){
 </script>'''
     elif section=='maintenance':
         if u['role']!='Admin':raise HTTPException(403)
-        body=APPLICATION_RESTART_HTML+video_limit_panel()+maintenance.panel(VERSION)
+        body=video_limit_panel()+maintenance.panel(VERSION,APPLICATION_RESTART_HTML)
     elif section=='people':
         if u['role']!='Admin':raise HTTPException(403,'Admin access required')
         body=people_page()
@@ -4246,6 +4252,27 @@ document.getElementById('change-password').onsubmit=async function(e){
             portraits=[(r['name'],r['id']) for r in db.execute('SELECT name,id FROM birthdays WHERE kind="birthday" AND photo IS NOT NULL ORDER BY name')]
             for tag in db.execute('SELECT path,name FROM person_tags ORDER BY name'):
                 face_labels.setdefault(tag['path'],[]).append(tag['name'])
+        # Keep provider labels separate from the stored media paths.
+        with connect() as db:
+            linked=db.execute("SELECT value FROM settings WHERE key='drive_folders'").fetchone()
+        sources={}
+        for link in (json.loads(linked[0]) if linked else {}).values():
+            album='Drive_'+safe_user_folder(link.get('album',link['name']))
+            sources[album]=('google-drive','Google Drive',link['name'])
+        body+="""<script>
+document.addEventListener('DOMContentLoaded',()=>{
+ const openAlbum=()=>{
+  if(!location.hash.startsWith('#album-'))return;
+  const folder=document.getElementById(location.hash.slice(1));
+  if(!folder?.matches('.database-folders details'))return;
+  folder.open=true;
+  folder.querySelector('summary').focus({preventScroll:true});
+  folder.scrollIntoView({block:'center'});
+ };
+ window.addEventListener('hashchange',openAlbum);
+ openAlbum();
+});
+</script>"""
         def folder_listing(label,base,root_only=False,top_name=None):
             paths=list(base.iterdir())
             files=sorted((p for p in paths if p.is_file() and not p.is_symlink() and p.suffix.lower() in USB_TYPES),key=lambda p:str(p).lower())
@@ -4276,7 +4303,13 @@ document.getElementById('change-password').onsubmit=async function(e){
             nested=''.join(folder_listing(child.name,child,False,top_name) for child in children)
             drop_path='__root__' if root_only else base.relative_to(MEDIA).as_posix()
             drop_attrs=f' class="folder-drop" data-drop-folder="{escape(drop_path,quote=True)}"' if can_manage_media(u) else ''
-            return f'<details{drop_attrs}><summary>{escape(label)} · {len(files)} file(s) · {total/1024/1024:.2f} MB</summary><ul class="media-grid">{"".join(entries) or "<li>No files in this folder.</li>"}</ul>{nested}</details>'
+            provider=''
+            if drop_path in sources:
+                drop_attrs+=f' id="album-{escape(drop_path,quote=True)}"'
+                source,service,name=sources[drop_path]
+                provider=f' data-provider="{source}"'
+                label=f'{service} · {name}'
+            return f'<details{drop_attrs}><summary{provider}><span>{escape(label)} · {len(files)} file(s) · {total/1024/1024:.2f} MB</span></summary><ul class="media-grid">{"".join(entries) or "<li>No files in this folder.</li>"}</ul>{nested}</details>'
         body+=r'''<style>
 #image-people{margin-bottom:18px;min-width:0}
 #people-strip{display:flex;gap:6px;overflow:auto;padding:6px 0 10px;scroll-snap-type:x proximity}
@@ -6512,6 +6545,7 @@ def approve_all_submissions(u=Depends(require_media_manager)):
             for album in sorted(new_albums):album_created(album,db)
             for source,target,row in moved:
                 cur=db.execute('UPDATE submissions SET state="approved",reviewed_by=?,stored_name=? WHERE id=? AND state="pending"',(u['username'],target.relative_to(MEDIA).as_posix(),row['id']))
+                if row['sender'].startswith('Drive_'):drive_select(db,target.relative_to(MEDIA).as_posix())
                 if cur.rowcount!=1: raise RuntimeError('A pending item changed while approval was in progress')
     except Exception as exc:
         for source,target,_ in reversed(moved):
@@ -6544,6 +6578,7 @@ def review_stored_submission(ident,state,actor):
     stored_name=target.relative_to(MEDIA).as_posix() if state=='approved' else row['stored_name']
     with connect() as db:
         if state=='approved' and is_new:album_created(folder,db)
+        if state=='approved' and row['sender'].startswith('Drive_'):drive_select(db,stored_name)
         db.execute('UPDATE submissions SET state=?,reviewed_by=?,stored_name=? WHERE id=?',(state,actor,stored_name,ident))
     audit(actor,f'image_{state}',row['filename']+' from '+row['sender'])
     return {'ok':True,'state':state}
@@ -6768,7 +6803,18 @@ async def save_email_settings(req:Request,u=Depends(require_admin)):
         if previous.get('imap_host') not in (None,host) or previous.get('imap_user') not in (None,username): db.execute("DELETE FROM settings WHERE key='imap_uid_cursor'")
     audit(u['username'],'imap_settings_saved',username); return {'ok':True}
 
-def save_mail_attachments(sender,msgid,files,approve):
+def drive_select(db,stored):
+    row=db.execute("SELECT value FROM settings WHERE key='playback_config'").fetchone()
+    cfg=json.loads(row[0]) if row else {}
+    top=stored.split('/')[0]
+    if isinstance(cfg.get('folders'),list) and top not in cfg['folders']:
+        if cfg.get('items') is None:
+            cfg['items']=[i['path'] for i in media_items_in_folders(cfg['folders'])]
+        cfg['folders'].append(top)
+    if isinstance(cfg.get('items'),list) and stored not in cfg['items']:cfg['items'].append(stored)
+    db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('playback_config',?)",(json.dumps(cfg),))
+
+def save_mail_attachments(sender,msgid,files,approve,drive=False):
     received=datetime.now(timezone.utc).isoformat()
     created=[]
     try:
@@ -6793,7 +6839,8 @@ def save_mail_attachments(sender,msgid,files,approve):
                     created.append(target)
                     out.write(content)
                 db.execute('INSERT INTO submissions(sender,filename,stored_name,received_at,state,reviewed_by) VALUES(?,?,?,?,?,?)',
-                           (sender,name,stored,received,'approved' if approve else 'pending','email-auto' if approve else ''))
+                           (sender,name,stored,received,'approved' if approve else 'pending',('drive-auto' if drive else 'email-auto') if approve else ''))
+                if drive and approve:drive_select(db,stored)
     except Exception:
         for target in created: target.unlink(missing_ok=True)
         raise

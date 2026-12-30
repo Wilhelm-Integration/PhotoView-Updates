@@ -1,7 +1,7 @@
 # PhotoView
 
 
-## Latest installer and update: 0.9.33.122
+## Latest installer and update: 0.9.33.123
 
 Download the clean installer or signed `.pvu` update from
 [Releases](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/latest).
@@ -9,7 +9,22 @@ Download the clean installer or signed `.pvu` update from
 their first update from a version older than 0.9.33.95.** Follow the [migration guide](release-tools/README.md).
 Fresh installers already include the new public key.
 
-## Changes in 0.9.33.122
+## Changes in 0.9.33.123
+
+- Integration now includes Google Drive with Connection, Folders and Activity tabs. Link a shared folder by URL. Choose direct slideshow import or pending approval for each folder.
+- Images shows a Google Drive icon and the original folder name. The Folders tab links to Drive, the local album once available and the shared approval queue with a per-folder count.
+- Maintenance saves GitHub preferences automatically. Check now starts an immediate check. Restart PhotoView sits above the grouped notes. Empty downloads are hidden.
+
+## Google Drive photo imports
+
+1. Enable [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) in the same project as a dedicated [service account](https://console.cloud.google.com/iam-admin/serviceaccounts). Leave project roles empty. Create a JSON key under Keys.
+2. As an administrator on a trusted HTTPS connection, open **Integration → Google Drive → Connection** and select the JSON file. Keep it private. The Pi stores a local copy for unattended access. Disconnect removes that copy. Revoke unused keys in Google Cloud.
+3. Share only the intended folders with the service account as **Viewer**. Under **Folders**, paste each folder link and choose **Needs approval** or **Straight to slideshow**. The first check includes existing photos. Changes to approval mode apply to future imports.
+4. Use **Activity → Check now** or wait for the five-minute check. Review submissions under **Import → Pending approval**. The queue includes all sources.
+
+Standard and Light import up to 25 new JPG, PNG or BMP photos per folder per check, up to 25 MB each. Subfolders are skipped. Each Drive file ID is imported once per Pi. Deleting the original or unlinking a folder keeps local copies. This integration reads photos only and does not upload backups.
+
+## Previous upload and maintenance improvements
 
 - A yellow badge beside Import shows Admins and Photo managers how many submissions need approval. It refreshes every 10 seconds while the page is visible and disappears when the queue is empty.
 - Maintenance → Updates now separates GitHub and USB updates. Full backup shows a centred prompt for missing passwords. Maintenance fields ask LastPass to skip autofill. Sign-in is unchanged.
@@ -66,7 +81,7 @@ This preserves the existing kiosk flags and restarts only the display. If the ha
 
 **Automatic video recovery:** on HDMI playback, a video that makes no progress for 30 seconds is skipped automatically. This covers videos stuck loading as well as those that freeze partway through. Healthy videos still play to the end. Recovery is enabled in both standard and light profiles; each skip is recorded as `video_stalled_skipped` in system activity and playback logs. The file is kept and can play again on a later loop. Recovery requires the browser to remain responsive; it cannot fix a complete operating-system freeze or power loss.
 
-**Included features:** Events has separate Birthdays & occasions and Seasonal events tabs. Schedule date ranges with selected photos/videos/folders, choosing Mix with normal slideshow or Take over the display per event. Optional yearly repeat, priority for overlaps and automatic return to normal playback are included. Regular accounts can choose passwords of 6+ characters; administrators retain a 12-character minimum. Added a Photo manager role for photo/folder management, approval and playback, with account/system settings restricted to Admin. My account lets each user change their own password, and Accounts includes a permissions table. Existing account roles/passwords stay unchanged. Added playback, heartbeat, HDMI and browser diagnostics, a filtered log viewer, and hardware-aware second-HDMI mirroring. Display & Sensors has an automatically saved mirror switch. Both screens use one player and a common supported mode up to 1080p (720p in light mode); single-HDMI Pis show that mirroring is unavailable. Existing installations need `sudo apt-get update && sudo apt-get install -y wlr-randr` once for mirroring; new installers include it. The update-check interval saves automatically as soon as you change its dropdown, with saving/saved/error feedback. Choose automatic update checks every 30 minutes, 1 hour, 6 hours, 1 day or 1 week in Maintenance → Updates. Existing schedules default to 1 day. Completed updates appear in System Status logs with previous/new versions; verification failures and rollbacks are recorded separately. Maintenance uses Updates, Full backup, Restore, Clean install and Signing keys tabs across the top. The Signing keys tab contains trusted public keys, add-key controls and its Read me guide. With automatic installation enabled, a GitHub download verifies and installs without typing UPDATE. USB/local updates and restores still require confirmation. A Show time/date background checkbox can remove the box behind the HDMI clock overlay. HDMI time, day and date each have a Show checkbox; the time-format dropdown contains only 12-hour and 24-hour choices. Network shows Wi-Fi hardware/radio status and an on/off control. Playback has separate Show day and Show date rows and independent display settings. The installed version sits immediately below the sign-in card. New standard and light installations connect to this GitHub repository and enable daily checks plus automatic installation of verified stable updates by default. Existing update preferences are preserved. Confirmed uploads get a green tick, with separate indicators for uploading, failed and unconfirmed files; indicators also appear in the upload log. The sign-in page shows the installed build (including `-light`). New installations use **admin / admin** and require a new password of at least 12 characters at first sign-in. Normal application APIs stay locked until that change. Existing passwords are preserved by updates. Show password remains available. Includes a Pi 3 / 1 GB lightweight profile, shown in the application as **0.9.33.122-light**. Standard mode shows **0.9.33.122**. Standard and Pi 3 modes use the same signed release and update files; choose the mode during installation. Pi 3 first-run and signature checks passed on hardware; HDMI playback and long-running stability are still awaiting testing.
+**Included features:** Events has separate Birthdays & occasions and Seasonal events tabs. Schedule date ranges with selected photos/videos/folders, choosing Mix with normal slideshow or Take over the display per event. Optional yearly repeat, priority for overlaps and automatic return to normal playback are included. Regular accounts can choose passwords of 6+ characters; administrators retain a 12-character minimum. Added a Photo manager role for photo/folder management, approval and playback, with account/system settings restricted to Admin. My account lets each user change their own password, and Accounts includes a permissions table. Existing account roles/passwords stay unchanged. Added playback, heartbeat, HDMI and browser diagnostics, a filtered log viewer, and hardware-aware second-HDMI mirroring. Display & Sensors has an automatically saved mirror switch. Both screens use one player and a common supported mode up to 1080p (720p in light mode); single-HDMI Pis show that mirroring is unavailable. Existing installations need `sudo apt-get update && sudo apt-get install -y wlr-randr` once for mirroring; new installers include it. The update-check interval saves automatically as soon as you change its dropdown, with saving/saved/error feedback. Choose automatic update checks every 30 minutes, 1 hour, 6 hours, 1 day or 1 week in Maintenance → Updates. Existing schedules default to 1 day. Completed updates appear in System Status logs with previous/new versions; verification failures and rollbacks are recorded separately. Maintenance uses Updates, Full backup, Restore, Clean install and Signing keys tabs across the top. The Signing keys tab contains trusted public keys, add-key controls and its Read me guide. With automatic installation enabled, a GitHub download verifies and installs without typing UPDATE. USB/local updates and restores still require confirmation. A Show time/date background checkbox can remove the box behind the HDMI clock overlay. HDMI time, day and date each have a Show checkbox; the time-format dropdown contains only 12-hour and 24-hour choices. Network shows Wi-Fi hardware/radio status and an on/off control. Playback has separate Show day and Show date rows and independent display settings. The installed version sits immediately below the sign-in card. New standard and light installations connect to this GitHub repository and enable daily checks plus automatic installation of verified stable updates by default. Existing update preferences are preserved. Confirmed uploads get a green tick, with separate indicators for uploading, failed and unconfirmed files; indicators also appear in the upload log. The sign-in page shows the installed build (including `-light`). New installations use **admin / admin** and require a new password of at least 12 characters at first sign-in. Normal application APIs stay locked until that change. Existing passwords are preserved by updates. Show password remains available. Includes a Pi 3 / 1 GB lightweight profile, shown in the application as **0.9.33.123-light**. Standard mode shows **0.9.33.123**. Standard and Pi 3 modes use the same signed release and update files; choose the mode during installation. Pi 3 first-run and signature checks passed on hardware; HDMI playback and long-running stability are still awaiting testing.
 
 **Maintenance → Release signing keys** includes a **Read me** guide for
 adding public keys and updating existing Pis. This version also includes separate Email and WhatsApp Integration tabs with
@@ -101,13 +116,13 @@ Connect HDMI and boot. Sign in at the Pi with a keyboard or open a terminal on y
 
 **Fresh installations only:** choose one command below and paste it into **PuTTY or the Pi terminal**, signed in as your first Linux user (`pi` or `raspberry`), without `sudo`. Each command downloads the [installer](install.py) and installs the latest stable release for the selected profile. Existing installations should use **Maintenance → Updates**. Only proceed if you trust this repository. The setup uses administrator privileges to install packages and configure services.
 
-### Standard 0.9.33.122 — Pi 5 with 4 GB or more
+### Standard 0.9.33.123 — Pi 5 with 4 GB or more
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/install.py -o install.py && python3 install.py --mode standard
 ```
 
-### Lightweight 0.9.33.122-light — Pi 3 with 1 GB RAM
+### Lightweight 0.9.33.123-light — Pi 3 with 1 GB RAM
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Wilhelm-Integration/PhotoView-Updates/main/install.py -o install.py && python3 install.py --mode pi3
@@ -122,7 +137,7 @@ approval remain available. Smooth video playback is not guaranteed.
 Alternatively, `python3 install.py` selects the mode automatically. A 1 GB Pi
 selects `pi3`; Pi 5 with 4 GB or more selects `standard`; supported 2 GB models
 select `lite`. These are profiles of one application, with one clean ZIP and
-one signed update, rather than separate applications. Release tags and asset filenames keep the numeric version `0.9.33.122` for updater compatibility; `-light` identifies the running Pi 3 build. Use the bootstrap above
+one signed update, rather than separate applications. Release tags and asset filenames keep the numeric version `0.9.33.123` for updater compatibility; `-light` identifies the running Pi 3 build. Use the bootstrap above
 to select Pi 3 mode; directly running an extracted ZIP's `kit/install.sh` uses
 its standard configuration and does not select the Pi 3 safeguards.
 
@@ -172,7 +187,7 @@ For supported 2 GB devices, replace `--mode standard` with `--mode lite` in the 
 
 Fresh standard and Pi 3 installations enable **Check automatically for stable releases** and **Automatically install verified updates**, using `Wilhelm-Integration/PhotoView-Updates`. New verified releases install automatically and restart PhotoView. You can turn either option off in Maintenance. Updating an existing Pi keeps its saved preferences.
 
-**Maintenance → Updates** lets you choose checks every **30 minutes, 1 hour, 6 hours, 1 day or 1 week**. The interval saves automatically when changed. Choose **Save and check now** only when you want an immediate check or to save other GitHub preferences. Scheduled checks run while PhotoView is running, within about five minutes of their due time. Existing and new installations default to **1 day**. With **Automatically install verified updates** enabled, newer signed GitHub releases install and restart PhotoView automatically. If it is disabled, choose **Download and verify**, enter `UPDATE` and select **Apply and restart**. Successful updates appear in **System Status → System logs** with the previous and installed build; verification failures and rollbacks have separate entries. For offline updates use the signed `.pvu` file from [Releases](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases). The clean installer ZIP is for a fresh Pi.
+**Maintenance → Updates** lets you choose checks every **30 minutes, 1 hour, 6 hours, 1 day or 1 week**. The interval saves automatically when changed. GitHub preferences save automatically. Choose **Check now** for an immediate check. Scheduled checks run while PhotoView is running, within about five minutes of their due time. Existing and new installations default to **1 day**. With **Automatically install verified updates** enabled, newer signed GitHub releases install and restart PhotoView automatically. If it is disabled, choose **Download and verify**, enter `UPDATE` and select **Apply and restart**. Successful updates appear in **System Status → System logs** with the previous and installed build; verification failures and rollbacks have separate entries. For offline updates use the signed `.pvu` file from [Releases](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases). The clean installer ZIP is for a fresh Pi.
 
 <a id="wifi-control"></a>
 ## Wi-Fi control
@@ -217,6 +232,7 @@ Never upload a personal backup, token or signing key to GitHub.
 
 | Release | Changes |
 | --- | --- |
+| [v0.9.33.123](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.123) | Google Drive photo imports and Maintenance improvements |
 | [v0.9.33.122](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.122) | Import badge, configurable video limits and Maintenance improvements. |
 | [v0.9.33.121](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.121) | Compact horizontal Maintenance tabs. |
 | [v0.9.33.120](https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/tag/v0.9.33.120) | Pending approval tab with a live count and automatic selection. |

@@ -246,7 +246,7 @@ def gh_due(state,now):
 
 def gh_state():
     if GH_FILE.exists():return json.loads(GH_FILE.read_text())
-    return dict(repo='',auto=True,install=False,message='Save a public repository to start checking for releases.')
+    return dict(repo='',auto=True,install=False,message='No repository configured.')
 
 def gh_check(version,state):
     repo=state['repo']
@@ -391,9 +391,13 @@ def register(app,admin,roots,version,audit_event=None):
             if state['install'] and not state['auto']:raise HTTPException(400,'Enable automatic checks for automatic installation.')
             if state['install'] and not os.environ.get('PHOTOVIEW_MANAGED'):raise HTTPException(409,'Service recovery hooks are required for automatic installation.')
             if previous.get('attempted') and previous.get('repo')==repo:state['attempted']=previous['attempted']
-            if repo:gh_check(version,state)
+            if data.get('check') is False:
+                if repo==previous.get('repo'):state={**previous,**state}
+                else:state['message']='Repository changed. Choose Check now to check for releases.' if repo else 'No repository configured.'
+                rec.write(GH_FILE,state)
+            elif repo:gh_check(version,state)
             else:rec.write(GH_FILE,dict(**state,message='No repository configured.'))
-            if state.get('install'):threading.Thread(target=gh_apply_verified,args=(version,),daemon=True).start()
+            if state.get('install') and (data.get('check') is not False or not previous.get('install')):threading.Thread(target=gh_apply_verified,args=(version,),daemon=True).start()
             return github(user)
 
 
@@ -525,7 +529,7 @@ def register(app,admin,roots,version,audit_event=None):
             threading.Thread(target=run,args=(op,data,user),daemon=True).start()
             return {'ok':True}
 
-def panel(version):
+def panel(version,restart_html=''):
     return r"""<h2>Maintenance</h2>
 <style>
 #maint{max-width:1000px}#maint [hidden]{display:none!important}
@@ -539,13 +543,18 @@ def panel(version):
 #maint #m-methods button{flex:0 1 150px;border-radius:8px;padding:8px 16px}
 #m-password-alert{position:fixed;inset:0;margin:auto;width:min(400px,90vw);box-sizing:border-box;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--text);padding:24px;text-align:center}
 #m-password-alert::backdrop{background:#050b15a8}
+#m-downloads:has(#m-files:empty){display:none}
+#m-notes{margin-top:24px;padding-top:18px;border-top:1px solid var(--line)}
+#m-notes dl{display:grid;grid-template-columns:auto 1fr;gap:9px 20px;font-size:14px;line-height:1.5}
+#m-notes dt{font-weight:600}#m-notes dd{margin:0;color:var(--sub)}
+@media(max-width:640px){#m-notes dl{display:block}#m-notes dt{margin-top:12px}}
 #maint button[aria-pressed=false],#maint .quiet{background:transparent;border:1px solid var(--line);color:var(--text)}
 #maint article,#maint aside{display:block;position:static;width:auto;background:var(--field);padding:18px;border-radius:14px;border:1px solid var(--line);margin:14px 0;overflow-wrap:anywhere}
 #maint h3{margin:0 0 8px}#maint input,#maint select{max-width:100%;box-sizing:border-box}
 #maint label{display:block;margin:12px 0}#maint .file{display:flex;align-items:center;flex-wrap:wrap;gap:12px;border-bottom:1px solid var(--line);padding:12px 0}
 #maint .file a{flex:1;overflow-wrap:anywhere}#maint p{line-height:1.5}
 </style>
-<div id="maint"><small>Installed vVERSION_NUMBER · FREE_SPACE GB free on the Pi</small> <a href="/api/maintenance/health" target="_blank" rel="noopener">View health log</a>
+<div id="maint"><span>Installed vVERSION_NUMBER · FREE_SPACE GB free on the Pi</span> <a href="/api/maintenance/health" target="_blank" rel="noopener">View health log</a>
 <div role="tablist" aria-label="Maintenance tasks"><button type="button" role="tab" id="m-tab-update" data-page="update" aria-controls="m-task-panel" aria-selected="true" tabindex="0">Updates</button><button type="button" role="tab" id="m-tab-backup" data-page="backup" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Full backup</button><button type="button" role="tab" id="m-tab-restore" data-page="restore" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Restore</button><button type="button" role="tab" id="m-tab-clean" data-page="clean" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Clean install</button><button type="button" role="tab" id="m-tab-keys" data-page="keys" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Signing keys</button></div>
 <article id="m-task-panel" role="tabpanel" aria-labelledby="m-tab-update"><div id="m-update">
 <div id="m-methods" role="tablist" aria-label="Update source">
@@ -556,25 +565,23 @@ def panel(version):
 <label>Public GitHub repository <input data-lpignore="true" id="m-repo" placeholder="owner/repository" style="width:min(100%,26rem)"></label>
 <p><label><input data-lpignore="true" type="checkbox" id="m-auto" checked> Check automatically for stable releases</label></p>
 <label>Check for updates every <select data-lpignore="true" id="m-interval" disabled><option value="1800">30 minutes</option><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400" selected>1 day</option><option value="604800">1 week</option></select></label>
-<p><small id="m-interval-status" role="status">Interval changes save automatically.</small></p>
-<p><small>Save and check now checks immediately. Scheduled checks run while PhotoView is running.</small></p>
+
 <p><label><input data-lpignore="true" type="checkbox" id="m-install"> Automatically install verified updates</label></p>
-<button id="m-check" class="quiet">Save and check now</button>
+<button id="m-check" class="quiet">Check now</button> <span id="m-interval-status" role="status"></span>
 <p id="m-ghstate" role="status"></p>
 <button id="m-get" hidden>Download and verify</button>
-<p><small>Automatic installation downloads signed stable releases and restarts PhotoView. Leave it off to install manually. Failed releases are not retried automatically. Clear the repository and save to disconnect.</small></p>
-</div><div role="tabpanel" id="m-usb-panel" aria-labelledby="m-usb-tab" hidden><h3>USB or local update</h3><p>Use a signed .pvu release. PhotoView checks its signature and version before you install. Your albums, accounts and settings stay in place.</p></div></div>
-<div id="m-backup" hidden><h3>Full encrypted backup</h3><p>Includes the app release, accounts, settings, photos, videos, pending uploads, music, people, events, logs and mailbox credentials. Keep your password safe. It cannot be recovered.</p><p>Download the backup and a clean installer for recovery on a replacement Pi. Device settings such as Wi-Fi, OS and TLS certificates stay on the device.</p></div>
-<div id="m-clean" hidden><h3>Set up another Raspberry Pi</h3><p>Creates a separate installer ZIP for a matching Raspberry Pi OS setup. Includes the application, Python packages and face models. No accounts, photos, personal settings or passwords are copied.</p><p>Follow START HERE.txt on the new Pi. Setup creates one admin with a temporary password. This Pi is unchanged.</p></div>
-<div id="m-restore" hidden><h3>Restore a full backup</h3><p>Use a trusted .pvb backup. Restoring replaces this library, accounts and settings. Download a current backup first. You will sign in with an account from the backup. Newer installed software is retained.</p></div>
+</div><div role="tabpanel" id="m-usb-panel" aria-labelledby="m-usb-tab" hidden><h3>USB or local update</h3></div></div>
+<div id="m-backup" hidden><h3>Full encrypted backup</h3></div>
+<div id="m-clean" hidden><h3>Set up another Raspberry Pi</h3></div>
+<div id="m-restore" hidden><h3>Restore a full backup</h3></div>
 <div id="m-keys" hidden>RELEASE_KEYS_CONTENT</div>
-<div id="m-source"><label>USB file <select data-lpignore="true" id="m-usb"><option value="">Choose a file on this computer</option></select></label><button class="quiet" id="m-scan">Scan USB</button> <small id="m-found"></small>
-<p>Put the file at the top level of a FAT or exFAT drive, or choose it below.</p><input data-lpignore="true" type="file" id="m-file"></div>
+<div id="m-source"><label>USB file <select data-lpignore="true" id="m-usb"><option value="">Choose a file on this computer</option></select></label><button class="quiet" id="m-scan">Scan USB</button> <span id="m-found" role="status"></span><br>
+<input data-lpignore="true" type="file" id="m-file"></div>
 <div id="m-secret" hidden><label>Backup password <input data-lpignore="true" type="password" autocomplete="new-password" id="m-pass" placeholder="12 or more characters"></label>
 <label id="m-repeat">Repeat password <input data-lpignore="true" type="password" autocomplete="new-password" id="m-pass2"></label>
 <label style="display:flex;align-items:center;gap:8px;width:fit-content;cursor:pointer"><input data-lpignore="true" type="checkbox" id="m-reveal" style="width:1.15rem;height:1.15rem;margin:0"> Show password</label>
-<small id="m-hint"></small><br>
-<small>Use HTTPS on a trusted network for passwords and downloads.</small></div>
+
+</div>
 <p id="m-action"><button id="m-run">Verify update</button></p>
 <dialog id="m-password-alert" role="alertdialog" aria-labelledby="m-alert-title" aria-describedby="m-alert-text">
 <h3 id="m-alert-title">Backup password required</h3>
@@ -582,7 +589,21 @@ def panel(version):
 <form method="dialog"><button autofocus>OK</button></form></dialog></article>
 <div id="m-feedback"><progress id="m-progress" aria-label="Update progress" style="width:100%;accent-color:var(--accent)" max="100" hidden></progress><p id="m-note" role="status"></p><p id="m-error" role="alert" class="status-error"></p>
 <article id="m-review" hidden><h3 id="m-title"></h3><p id="m-warning"></p><label id="m-label"></label><input data-lpignore="true" id="m-confirm" autocomplete="off"> <button id="m-apply">Apply and restart</button> <button class="quiet" id="m-cancel">Cancel</button></article></div><div id="m-home"></div>
-<div id="m-downloads"><h3>Downloads on this Pi</h3><small>Save a copy off the Pi. Removing a download here does not affect your library.</small><div id="m-files"></div></div></div>
+<div id="m-downloads"><h3>Downloads on this Pi</h3><div id="m-files"></div></div>
+RESTART_CONTENT<section id="m-notes" aria-labelledby="m-notes-title">
+<h3 id="m-notes-title">Maintenance notes</h3>
+<dl>
+<dt>Restart</dt><dd>Finish USB imports and maintenance tasks first. Restarting PhotoView keeps your photos, settings and sign-in.</dd>
+<dt>Video uploads</dt><dd>Set 1–5120 MB (5 GB) per video for Import → Upload. Photos have a separate 25 MB limit.</dd>
+<dt>GitHub</dt><dd>Settings save automatically. Check now looks for a release immediately. Scheduled checks run while PhotoView is running. Clear the repository to disconnect.</dd>
+<dt>Automatic updates</dt><dd>Verified stable releases restart PhotoView when installed. Failed releases need a manual retry.</dd>
+<dt>USB and local files</dt><dd>Choose a signed .pvu update or a trusted .pvb backup on this computer, or scan the top level of a FAT or exFAT drive. Updates keep your albums, accounts and settings.</dd>
+<dt>Full backup</dt><dd>Use HTTPS on a trusted network. Keep the password safe. It cannot be recovered. Backups include the app, accounts, settings, media, pending uploads, music, people, events, logs and mailbox credentials. Wi-Fi, OS and TLS certificates stay on the Pi.</dd>
+<dt>Restore</dt><dd>Save a current backup first. Restoring replaces the library, accounts and settings. Use the original backup password and sign in again afterwards. Newer software is retained.</dd>
+<dt>Clean install</dt><dd>The installer includes Python packages and face models for a matching Pi OS setup. It excludes personal data. Follow START HERE.txt on the new Pi.</dd>
+<dt>Signing keys</dt><dd>Only add trusted public keys after comparing fingerprints. Never enter a private key. Added keys apply to this Pi. Built-in keys and signature checks remain in place.</dd>
+<dt>Downloads</dt><dd>Keep copies of your backup and installer off the Pi. Removing a download here leaves the library intact.</dd>
+</dl></section></div>
 <script>(()=>{
 const el=id=>document.getElementById('m-'+id),buttons=[...document.querySelectorAll('#maint [data-page]')];
 let mode='',token='',timer,working=false,staged=false,restarting=false;
@@ -617,7 +638,6 @@ methods.forEach((button,i)=>{
 el('password-alert').onclose=()=>missingField?.focus();
 function show(page){
  revealPassword(false);
- el('hint').textContent=page==='backup'?'Save this password. You will need it to restore this backup.':'Enter the password chosen when this backup was created.';
  mode=page;
  for(const b of buttons){const selected=b.dataset.page===page;b.setAttribute('aria-selected',String(selected));b.tabIndex=selected?0:-1;el(b.dataset.page).hidden=!selected}
  el('task-panel').setAttribute('aria-labelledby','m-tab-'+page);
@@ -630,15 +650,15 @@ function show(page){
 }
 async function api(path,data){
  const headers={'X-PhotoView':'maintenance'};
- const opts={headers,cache:'no-store',signal:AbortSignal.timeout(45000),keepalive:path==='github/interval'};
+ const opts={headers,cache:'no-store',signal:AbortSignal.timeout(45000),keepalive:path==='github/interval'||(path==='github'&&data?.check===false)};
  if(data!==undefined){opts.method='POST';if(data instanceof Blob)opts.body=data;else{headers['Content-Type']='application/json';opts.body=JSON.stringify(data)}}
  const r=await fetch('/api/maintenance/'+path,opts);
  if(r.status===401){location.href='/account/login';throw Error('Sign in again.')}
  const result=await r.json();if(!r.ok)throw Error(result.detail||'Request failed');return result;
 }
-let release='',savedInterval=86400;
+let release='';
 function renderGitSchedule(s){
- savedInterval=s.interval||86400;el('interval').value=String(savedInterval);el('interval').disabled=!s.auto;
+ el('interval').value=String(s.interval||86400);el('interval').disabled=!s.auto;
  el('ghstate').textContent=[s.message,s.latest?'v'+s.latest:'',s.checked?'Last checked '+new Date(s.checked*1000).toLocaleString():'',s.auto&&s.checked?'Next automatic check around '+new Date((s.checked+(s.interval||86400))*1000).toLocaleString():''].filter(Boolean).join(' · ');
 }
 function renderGit(s){
@@ -647,24 +667,40 @@ function renderGit(s){
  el('get').hidden=!release;
  if(!working&&!staged)el('get').textContent=s.install?'Download and install':'Download and verify';
 }
-api('github').then(renderGit).catch(fail);
-for(const key of ['repo','auto','install'])el(key).oninput=()=>{el('interval').disabled=!el('auto').checked;el('get').hidden=true;el('ghstate').textContent='Save to apply changes.'};
-el('interval').onchange=async()=>{
- const interval=Number(el('interval').value);
- el('repo').disabled=el('auto').disabled=el('install').disabled=el('interval').disabled=el('check').disabled=true;el('interval-status').textContent='Saving interval…';
+const gitFields=['repo','auto','install','interval'],gitStatus=el('interval-status');
+let gitSaved=null,gitBusy=false,checkQueued=false,noticeTimer;
+function gitLock(busy){
+ gitBusy=busy;
+ for(const key of gitFields)el(key).disabled=busy;
+ el('check').disabled=busy&&!gitSaved;
+ if(!busy){el('interval').disabled=el('install').disabled=!el('auto').checked}
+}
+async function saveGit(check=false){
+ if(gitBusy){if(check)checkQueued=true;return}
+ const data={repo:el('repo').value.trim(),auto:el('auto').checked,install:el('install').checked,interval:Number(el('interval').value),check};
+ gitLock(true);clearTimeout(noticeTimer);el('get').hidden=true;
+ gitStatus.textContent=check?'Checking…':'Saving…';
  try{
-  const s=await api('github/interval',{interval});
-  renderGitSchedule(s);el('interval-status').textContent='Interval saved automatically.';
- }catch(e){el('interval').value=String(savedInterval);el('interval-status').textContent='Could not save interval: '+e.message+' Your previous interval is still selected.'}
- finally{el('repo').disabled=el('auto').disabled=el('install').disabled=el('check').disabled=false;el('interval').disabled=!el('auto').checked}
+  gitSaved=await api('github',data);renderGit(gitSaved);
+  gitStatus.textContent=check?'':'Saved';
+  noticeTimer=setTimeout(()=>gitStatus.textContent='',2500);
+ }catch(e){
+  checkQueued=false;gitStatus.textContent=e.message;
+  if(gitSaved)renderGit(gitSaved);
+ }finally{gitLock(false)}
+ if(checkQueued){checkQueued=false;saveGit(true)}
+}
+function loadGit(){
+ gitLock(true);
+ api('github').then(s=>{gitSaved=s;renderGit(s);gitLock(false);gitStatus.textContent=''}).catch(e=>{gitBusy=false;el('check').disabled=false;gitStatus.textContent=e.message});
+}
+for(const key of gitFields)el(key).onchange=()=>{
+ if(key==='auto'&&!el('auto').checked)el('install').checked=false;
+ saveGit();
 };
-el('check').onclick=async()=>{
- el('check').disabled=el('repo').disabled=el('auto').disabled=el('install').disabled=el('interval').disabled=true;
- el('get').hidden=true;el('ghstate').textContent='Checking…';el('error').textContent='';
- try{renderGit(await api('github',{repo:el('repo').value,auto:el('auto').checked,install:el('install').checked,interval:Number(el('interval').value)}))}
- catch(e){el('ghstate').textContent=e.message}
- finally{el('check').disabled=el('repo').disabled=el('auto').disabled=el('install').disabled=false;el('interval').disabled=!el('auto').checked}
-};
+el('repo').onkeydown=e=>{if(e.key==='Enter')el('repo').blur()};
+el('check').onclick=()=>gitSaved?saveGit(true):loadGit();
+loadGit();
 function feedback(github,busy,ready,pct){
  const bar=el('progress');
  el('home').after(el('feedback'));
@@ -752,7 +788,7 @@ for(const action of ['apply','cancel'])el(action).onclick=async()=>{
  }catch(e){fail(e)}
 };
 show(location.hash==='#backup'?'backup':'update');status().catch(fail);
-})();</script>""".replace('VERSION_NUMBER',version).replace('FREE_SPACE',f'{shutil.disk_usage(ROOT).free/1024**3:.1f}').replace('RELEASE_KEYS_CONTENT',RELEASE_KEYS_PANEL)
+})();</script>""".replace('VERSION_NUMBER',version).replace('FREE_SPACE',f'{shutil.disk_usage(ROOT).free/1024**3:.1f}').replace('RELEASE_KEYS_CONTENT',RELEASE_KEYS_PANEL).replace('RESTART_CONTENT',restart_html)
 
 RELEASE_KEYS_PANEL=r'''<section id="release-key-panel" class="settings-card"><h2>Release signing keys</h2>
 <button id="release-keys-readme" type="button" aria-haspopup="dialog" aria-controls="release-keys-guide">Read me</button>
@@ -764,7 +800,7 @@ RELEASE_KEYS_PANEL=r'''<section id="release-key-panel" class="settings-card"><h2
 <ol><li>Get the maintainer’s <strong>public</strong> Ed25519 key, usually a <code>.pub</code> file containing one line beginning <code>ssh-ed25519</code>. Do not use a private key or GitHub token.</li><li>Sign in as an administrator over HTTPS and open <strong>Maintenance → Release signing keys</strong>.</li><li>Check the built-in and additional fingerprints first. If the required key is already listed, no addition is needed.</li><li>Paste the public key into <strong>Additional public verification key</strong> and click <strong>Check public key</strong>.</li><li>Compare the displayed fingerprint with the fingerprint supplied by your trusted maintainer. If it differs, stop and check the key.</li><li>Click <strong>Trust this public key</strong> and confirm. Check that the fingerprint now appears as an additional key.</li></ol>
 <p>Only add keys you trust: this authorizes updates signed by their matching private keys. The page rejects private keys. It supports up to ten additional public keys, and each Pi has its own trusted-key settings.</p>
 <h3>Update an existing Pi that already has this section</h3>
-<ol><li>Create and save a backup. Finish or cancel any pending update, restore or upload.</li><li>If the new release uses a different signing key, add its public key using the steps above <strong>before</strong> trying to verify the update.</li><li>Under <strong>Maintenance → Updates</strong>, use <strong>Save and check now</strong> and <strong>Download and verify</strong>, or choose the signed <code>.pvu</code> file from your computer or USB.</li><li>Review the verified version, enter <strong>UPDATE</strong> and click <strong>Apply and restart</strong>. After restart, check the installed version and slideshow.</li></ol>
+<ol><li>Create and save a backup. Finish or cancel any pending update, restore or upload.</li><li>If the new release uses a different signing key, add its public key using the steps above <strong>before</strong> trying to verify the update.</li><li>Under <strong>Maintenance → Updates</strong>, use <strong>Check now</strong> and <strong>Download and verify</strong>, or choose the signed <code>.pvu</code> file from your computer or USB.</li><li>Review the verified version, enter <strong>UPDATE</strong> and click <strong>Apply and restart</strong>. After restart, check the installed version and slideshow.</li></ol>
 <h3>Older Pi without the signing-keys section</h3>
 <p>Versions before 0.9.33.95 need a one-time migration to trust the 2026-12 key. They cannot install that new-key update automatically until the public key has been added. Follow the <a href="https://github.com/Wilhelm-Integration/PhotoView-Updates/blob/main/release-tools/README.md" target="_blank" rel="noopener noreferrer">existing-Pi migration guide ↗</a>.</p>
 <ol><li>Back up the Pi. Download and review <code>PhotoView-trust-release-key-2026-12.py</code> from the trusted release page.</li><li>Use the Pi terminal as its PhotoView service user. Follow the guide to stop PhotoView, run the script against the correct application folder with the published fingerprint, then start PhotoView again.</li><li>The script backs up the maintenance module, adds only the public key, and retains the old key and signature checks. Then install the signed update through Maintenance.</li></ol>
@@ -777,13 +813,13 @@ RELEASE_KEYS_PANEL=r'''<section id="release-key-panel" class="settings-card"><h2
 <p><a href="https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/latest" target="_blank" rel="noopener noreferrer">Installer and update downloads ↗</a> · <a href="https://github.com/Wilhelm-Integration/PhotoView-Updates/blob/main/release-tools/README.md" target="_blank" rel="noopener noreferrer">Migration guide ↗</a> · <a href="https://github.com/Wilhelm-Integration/PhotoView-Updates/releases/download/v0.9.33.95/PhotoView-release-key-2026-12.pub" target="_blank" rel="noopener noreferrer">2026-12 public key ↗</a></p>
 <form method="dialog"><button>Close signing key instructions</button></form></dialog>
 <script>(()=>{const dialog=document.getElementById('release-keys-guide'),button=document.getElementById('release-keys-readme');button.onclick=()=>dialog.showModal();dialog.addEventListener('close',()=>button.focus())})();</script>
-<p>PhotoView verifies every installer update against a trusted public key. Private signing keys stay with the release maintainer; never enter or upload one here.</p>
+
 <div id="release-key-list"></div><label for="release-key-input">Additional public verification key</label><br>
 <textarea data-lpignore="true" id="release-key-input" rows="3" style="width:100%;max-width:48rem" placeholder="ssh-ed25519 AAAA…" spellcheck="false" autocomplete="off"></textarea>
-<p>Only add a public key from your trusted PhotoView maintainer. Compare its fingerprint with the maintainer’s published fingerprint before trusting it.</p>
+
 <button type="button" id="release-key-inspect">Check public key</button><p id="release-key-preview" role="status"></p>
 <button type="button" id="release-key-add" hidden>Trust this public key</button><p id="release-key-result" role="status"></p>
-<small>Additional keys apply to this Pi. Built-in keys are retained for existing signed updates and backups. Signature verification stays enabled.</small>
+
 </section><script>(()=>{
 const list=document.getElementById('release-key-list'),input=document.getElementById('release-key-input'),inspect=document.getElementById('release-key-inspect'),add=document.getElementById('release-key-add'),preview=document.getElementById('release-key-preview'),message=document.getElementById('release-key-result');let checked='';
 async function request(path='',body){const r=await fetch('/api/maintenance/release-keys'+path,{method:body?'POST':'GET',headers:{'X-PhotoView':'maintenance',...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});const x=await r.json();if(!r.ok)throw Error(x.detail||'Could not update trusted keys');return x}
