@@ -1,5 +1,11 @@
 # Changes
 
+## 0.9.33.122
+
+- A yellow badge beside Import shows Admins and Photo managers how many submissions need approval. It refreshes every 10 seconds while the page is visible and disappears when the queue is empty.
+- Maintenance → Updates now separates GitHub and USB updates. Full backup shows a centred prompt for missing passwords. Maintenance fields ask LastPass to skip autofill. Sign-in is unchanged.
+- Admins can set the video limit under Maintenance from 1 to 5120 MB (5 GB) per file. The default remains 500 MB. Import sends large videos in 8 MB chunks. Leave the page open and allow enough free storage. Light accepts MP4. Standard also converts MOV to MP4 and needs extra space for conversion. Photos remain limited to 25 MB.
+
 ## 0.9.33.121
 
 Maintenance now shows Updates, Full backup, Restore, Clean install and Signing keys in one compact horizontal row. On narrow screens, scroll sideways to reach all five tabs. The controls and confirmation steps are unchanged.

@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.121"
+VERSION = "0.9.33.122"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -578,6 +578,37 @@ SECTIONS['maintenance']=('Maintenance','Offline updates and recovery')
 SECTIONS['profile']=('My account','Change your password')
 ICONS['profile']=ICONS['accounts']
 ICONS['maintenance']='M4 5h16v6H4z M4 14h16v6H4z M7 8h2 M7 17h2'
+THEME_CSS+='''#nav-pending{margin-left:auto;min-width:22px;padding:2px 7px;border-radius:20px;background:#ffd363;color:#312500;font-weight:700;text-align:center;line-height:18px}
+#nav-pending[hidden]{display:none!important}'''
+NAV_PENDING_SCRIPT='''<script>(()=>{
+ const badge=document.getElementById('nav-pending'),queue=document.getElementById('pending-count');
+ if(!badge)return;
+ function render(count){
+  badge.hidden=count===0;badge.textContent=String(count);
+  badge.setAttribute('aria-label',count+' awaiting approval');
+ }
+ if(queue){
+  const sync=()=>render(Number(queue.textContent));
+  new MutationObserver(sync).observe(queue,{childList:true,characterData:true,subtree:true});
+  sync();return;
+ }
+ let busy=false;
+ async function refresh(){
+  if(document.hidden||busy)return;
+  busy=true;
+  try{
+   const response=await fetch('/api/submissions/pending-count',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+   if(response.ok)render((await response.json()).count);
+  }catch{}finally{busy=false}
+ }
+ document.addEventListener('visibilitychange',refresh);
+ window.addEventListener('pageshow',e=>{if(e.persisted)refresh()});
+ setInterval(refresh,10000);
+})();</script>'''
+
+def pending_count():
+    with connect() as db:return db.execute("SELECT COUNT(*) FROM submissions WHERE state='pending'").fetchone()[0]
+
 def navigation(title,user):
     nav=BRAND
     for key in ('preview','playback','database','people','events','import','accounts','email','display','time','network','security','maintenance','status','profile'):
@@ -585,7 +616,12 @@ def navigation(title,user):
         if key in ('preview','accounts'):nav+='<small>'+('Library' if key=='preview' else 'Settings')+'</small>'
         label=SECTIONS[key][0]
         active=' class="active" aria-current="page"' if title==label else ''
-        nav+=f'<a{active} href="/{key}"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{ICONS[key]}"/></svg>{escape(label)}</a>'
+        badge=''
+        if key=='import' and can_manage_media(user) and not user.get('must_change'):
+            count=pending_count()
+            hidden='' if count else ' hidden'
+            badge=f'<span id="nav-pending" role="status" aria-label="{count} awaiting approval"{hidden}>{count}</span>'
+        nav+=f'<a{active} href="/{key}"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{ICONS[key]}"/></svg>{escape(label)}{badge}</a>'
     return nav+f'<span class="version">PhotoView v{BUILD_VERSION}</span>'
 
 def sign_in_page(error=""):
@@ -836,6 +872,7 @@ def page(title,content,user):
     account_css=""".account-menu{position:relative}.account-menu summary{cursor:pointer;list-style:none}.account-menu summary::-webkit-details-marker{display:none}.account-menu summary:hover,.account-menu[open] summary{background:#315f98}.account-menu form{position:absolute;top:100%;left:0;z-index:50;padding:5px;background:#252e3c;border:1px solid #53667a;border-radius:10px;box-shadow:0 8px 18px #0006}.account-menu button{white-space:nowrap}.account-menu button:hover{background:#394b63}header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}header h1{margin:5px 0 0;font-size:clamp(22px,3vw,32px)}.account{display:flex;align-items:center;gap:12px;margin-left:auto;max-width:100%;font-size:15px}.account div{min-width:0;overflow-wrap:anywhere}.account small{display:block;font-size:13px;line-height:1.5}.account .account-role{color:#91ceff;font-weight:600}.avatar{flex:none;width:46px;height:46px;border:1px solid #6098cf;background:#23446a;color:#e5f4ff;border-radius:50%;display:grid;place-items:center;font-size:17px;font-weight:700}@media(max-width:600px){header{gap:12px}.account{order:-1;width:100%;justify-content:flex-end}.avatar{width:38px;height:38px;font-size:15px}.account small{font-size:12px}}"""
 
     nav=navigation(title,user)
+    if 'id="nav-pending"' in nav:content+=NAV_PENDING_SCRIPT
     grouping_script='''<script>(()=>{const root=document.querySelector("article"),children=[...root.children];let card=null;for(const node of children){if(node.matches("script"))continue;if(node.matches("h2,h3")){card=document.createElement("section");card.className="settings-card";root.insertBefore(card,node);card.append(node)}else if(!card){card=document.createElement("section");card.className="settings-card";root.insertBefore(card,node);card.append(node)}else card.append(node)}})()</script>'''
     ui_trace='''<script>document.addEventListener("click",e=>{const b=e.target.closest("button,input[type=submit],[role=button]");if(!b)return;const label=(b.getAttribute("aria-label")||b.innerText||b.value||b.id||b.tagName).replace(/\\s+/g," ").trim().slice(0,80);fetch("/api/ui-event",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({page:document.querySelector("h1")?.innerText||"Page",button:label}),keepalive:true}).catch(()=>{})},true)</script>'''
     return f'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)} · PhotoView</title><style>*{{box-sizing:border-box}}body{{margin:0;background:#10141d;color:#edf2f8;font:16px system-ui}}header{{background:#191f2b;padding:20px 4vw}}header small,small{{color:#a7b6cb}}main{{padding:24px 4vw}}nav{{display:flex;gap:8px;flex-wrap:wrap}}nav a,button{{padding:10px 14px;border-radius:9px;background:#252e3c;color:#d7e4f5;text-decoration:none;border:0;cursor:pointer}}nav a.active{{background:#315f98;color:#fff;box-shadow:inset 0 -3px #72c4ff}}article{{margin-top:20px;padding:22px;background:#191f2b;border:1px solid #30394a;border-radius:14px}}.settings-card{{min-width:0;margin:0 0 16px;padding:18px 20px;background:#202735;border:1px solid #394456;border-radius:12px;box-shadow:0 3px 12px #0002}}.settings-card h2,.settings-card h3{{margin-top:0}}.settings-card>section{{margin:12px 0;padding:14px;background:#1a2230;border:1px solid #394456;border-radius:10px}}.settings-card table{{display:block;overflow-x:auto}}.status-ok{{color:#75dfa0}}.status-error{{color:#ff8d8d}}.status-unknown{{color:#c4cedd}}.pending-item{{margin:12px 0;padding:14px;background:#1a2230;border:1px solid #394456;border-radius:10px}}.media-entry{{position:relative;padding:7px 0}}.media-preview{{display:none;position:absolute;z-index:5;left:clamp(220px,32vw,460px);top:0;width:min(380px,calc(100vw - 48px));padding:8px;background:#10141d;border:1px solid #57677c;border-radius:8px;box-shadow:0 8px 25px #0009}}.media-entry:hover .media-preview,.media-entry:focus-within .media-preview{{display:block}}.media-preview img,.media-preview video{{display:block;width:100%;max-height:260px;object-fit:contain;background:#000}}.open-media{{display:inline-block;margin-left:10px}}.media-viewer{{display:block;width:min(100%,1200px);max-height:78vh;object-fit:contain;background:#080a0e;border-radius:10px}}.database-layout{{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(320px,.8fr);gap:18px;align-items:start}}.database-folders{{min-width:0}}.database-preview-panel{{position:sticky;top:18px;min-height:360px;padding:16px;background:#1a2230;border:1px solid #394456;border-radius:10px}}.database-preview-image{{display:block;width:100%;max-height:72vh;object-fit:contain;background:#080a0e;border-radius:8px;margin:10px 0}}.database-tools{{margin:0 0 14px;padding:10px;background:#1a2230;border:1px solid #394456;border-radius:9px}}.upload-drop{{margin:10px 0;padding:26px 18px;text-align:center;border:2px dashed #6683a3;border-radius:12px;background:#1a2230;color:#cbd9eb;cursor:pointer}}.upload-drop.upload-dragging{{border-color:#43b5ff;background:#18324a;color:#fff}}.folder-drop>summary{{padding:4px;border-radius:7px}}.folder-drop.drag-over>summary{{background:#285478;outline:2px dashed #78c9ff}}.media-entry[draggable=true]{{cursor:grab}}.media-entry[draggable=true]:active{{cursor:grabbing}}input,select{{font:inherit;padding:9px;border-radius:7px;border:1px solid #57677c;background:#10141d;color:white}}table{{border-collapse:collapse;width:100%}}td,th{{padding:8px;border-bottom:1px solid #30394a;text-align:left}}code{{color:#9fd3ff}}@media(max-width:760px){{main{{padding:16px 4vw}}article{{padding:14px}}.settings-card{{padding:14px}}.database-layout{{grid-template-columns:1fr}}.database-preview-panel{{position:static;min-height:220px}}.media-preview{{left:0;top:calc(100% + 4px);width:min(360px,calc(100vw - 48px))}}}}{account_css}{THEME_CSS}</style>{THEME_SCRIPT}</head><body><script>addEventListener("pageshow",e=>{{if(e.persisted)location.reload()}});document.addEventListener("click",e=>{{if(!e.target.closest(".account-menu"))document.querySelector(".account-menu")?.removeAttribute("open")}});document.addEventListener("keydown",e=>{{if(e.key==="Escape")document.querySelector(".account-menu")?.removeAttribute("open")}})</script><header><div><small class="mobile-brand">PhotoView</small><h1>{escape(title)}</h1></div>{profile}</header><main><nav>{nav}</nav><article>{content}{grouping_script}{ui_trace}</article></main></body></html>'''
@@ -878,8 +915,104 @@ def import_history(before:int=0,u=Depends(current_user),source:str="all",failed:
         entries.append(dict(label=label,detail=detail,at=format_timestamp(row['at'])))
     return dict(entries=entries,cursor=rows[99]['id'] if len(rows)>100 else 0)
 
+VIDEO_CHUNK=8*1024*1024
+VIDEO_PARTS=ROOT/'.video-parts'
+video_part_lock=threading.Lock()
+
+def video_limit_mb():
+    with connect() as db:
+        row=db.execute("SELECT value FROM settings WHERE key='video_limit_mb'").fetchone()
+    try:value=int(row[0]) if row else 500
+    except (ValueError,TypeError):return 500
+    return value if 1<=value<=5120 else 500
+
+def video_limit_label(value):
+    return f'{value//1024} GB' if value%1024==0 else f'{value} MB'
+
+@app.post('/api/maintenance/video-limit')
+def set_video_limit(data:dict,req:Request,u=Depends(require_admin)):
+    value=data.get('mb')
+    if req.headers.get('x-photoview')!='maintenance' or type(value) is not int or not 1<=value<=5120:
+        raise HTTPException(400,'Choose a whole number from 1 to 5120 MB.')
+    with connect() as db:
+        db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('video_limit_mb',?)",(str(value),))
+    audit(u['username'],'video_limit_changed',video_limit_label(value))
+    return dict(mb=value,label=video_limit_label(value))
+
+def video_limit_panel():
+    return '''<div class="database-tools" style="margin:12px 0;padding:12px">
+<label for="video-limit"><strong>Video upload limit</strong> (MB per file)</label>
+<input data-lpignore="true" autocomplete="off" id="video-limit" type="number" min="1" max="5120" step="1" required value="VALUE_MB" style="width:8em" list="video-sizes">
+<datalist id="video-sizes"><option value="500">Default</option><option value="1024">1 GB</option><option value="2048">2 GB</option><option value="3072">3 GB</option><option value="4096">4 GB</option><option value="5120">5 GB</option></datalist>
+<small>1–5120 MB (5 GB). Applies to Import → Upload. Photos stay at 25 MB.</small>
+<span id="video-limit-status" role="status"></span></div>
+<script>(()=>{const field=document.getElementById('video-limit'),status=document.getElementById('video-limit-status');
+let saved=field.value;
+field.onchange=async()=>{
+ if(!field.reportValidity()){field.value=saved;status.textContent='Enter 1–5120 MB.';return}
+ field.disabled=true;status.textContent='Saving…';
+ try{
+  const r=await fetch('/api/maintenance/video-limit',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json','X-PhotoView':'maintenance'},body:JSON.stringify({mb:field.valueAsNumber})});
+  const x=await r.json();if(!r.ok)throw Error();saved=field.value=String(x.mb);status.textContent='Saved · '+x.label;
+ }catch{field.value=saved;status.textContent='Could not confirm. Refresh to check.'}
+ finally{field.disabled=false}
+};
+field.onkeydown=e=>{if(e.key==='Enter')field.blur()};
+})();</script>'''.replace('VALUE_MB',str(video_limit_mb()))
+
+def clean_video_parts():
+    if not VIDEO_PARTS.is_dir():return
+    with video_part_lock:
+        for part in VIDEO_PARTS.iterdir():
+            if part.suffix in ('.part','.ready') and time.time()-part.stat().st_mtime>3600:part.unlink(missing_ok=True)
+
+def append_video_part(stream,uid,filename,total,offset,key):
+    suffix=Path(filename).suffix.lower()
+    if suffix not in ('.mp4','.mov') or LOW_MEMORY and suffix=='.mov':
+        raise HTTPException(415,'Use H.264 MP4 on Light. Standard also supports MOV.')
+    mb=video_limit_mb()
+    if not 0<total<=mb*1048576:raise HTTPException(413,'Video limit is '+video_limit_label(mb)+' per file.')
+    if not 0<=offset<total or (offset==0 and key) or (offset and not re.fullmatch('[a-f0-9]{32}',key)):
+        raise HTTPException(400,'Invalid video upload offset or ID.')
+    stream.seek(0,2);size=stream.tell();stream.seek(0)
+    if size!=min(VIDEO_CHUNK,total-offset):raise HTTPException(400,'Incorrect video chunk length.')
+    key=key or os.urandom(16).hex()
+    tag=sha256(filename.encode()).hexdigest()[:16]
+    path=VIDEO_PARTS/f'{int(uid)}-{key}-{total}-{tag}.part'
+    with video_part_lock:
+        VIDEO_PARTS.mkdir(mode=0o700,exist_ok=True)
+        if offset and (not path.is_file() or path.stat().st_size!=offset):
+            raise HTTPException(409,'Upload interrupted. Please select the video again.')
+        if not offset and len(list(VIDEO_PARTS.glob(f'{int(uid)}-*.part')))>=8:
+            raise HTTPException(429,'Too many unfinished videos. Inactive uploads expire after an hour.')
+        reserve=512*1048576+(mb*1048576 if suffix=='.mov' else 0)
+        if shutil.disk_usage(VIDEO_PARTS).free<total-offset+reserve:
+            if offset:path.unlink(missing_ok=True)
+            raise HTTPException(507,'Not enough free space on the Pi for this video and processing.')
+        try:
+            with path.open('ab' if offset else 'xb') as out:shutil.copyfileobj(stream,out,1024*1024)
+        except OSError:
+            path.unlink(missing_ok=True)
+            raise HTTPException(507,'Could not write video to Pi storage.')
+        if offset+size==total:
+            ready=path.with_suffix('.ready')
+            path.replace(ready)
+            return key,ready
+    return key,None
+
+@app.post('/api/upload/chunk')
+async def upload_video_chunk(file:UploadFile=File(...),total:int=Form(...),offset:int=Form(...),key:str=Form(''),save_as:str=Form(''),u=Depends(current_user)):
+    from types import SimpleNamespace
+    key,ready=await asyncio.to_thread(append_video_part,file.file,u['id'],file.filename or '',total,offset,key)
+    if ready is None:return dict(key=key)
+    staged=SimpleNamespace(filename=file.filename,file=ready)
+    return await upload_media(staged,save_as,u,True,True)
+
+
 def import_tabs(upload,usb=None,online=False,reviewer=None):
-    upload+='<p style="margin:20px 0 0"><small>Photos up to 25 MB · MP4 and MOV videos up to 500 MB. MOV files are converted to MP4 on the Pi. Use H.264 video and AAC audio for reliable playback.</small></p>'
+    limit=video_limit_label(video_limit_mb())
+    formats=f'MP4 up to {limit}. Convert MOV to MP4 before uploading on Light.' if LOW_MEMORY else f'MP4 and MOV up to {limit}. Converted MP4 files must fit the same limit.'
+    upload+=f'<p style="margin:20px 0 0"><small>Photos up to 25 MB · {formats} Use H.264 video and AAC audio for reliable playback.</small></p>'
     panels=([('usb','USB',usb)] if usb else [])+[('upload','Upload',upload),('logs','Logs','''<h3>Import history</h3>
 <label>Source <select id="history-source"><option value="all">All logs</option><option value="usb">USB only</option><option value="upload">Upload only</option></select></label>
 <label><input type="checkbox" id="history-failed"> Failed only</label>
@@ -1017,12 +1150,27 @@ def upload_panel(user):
         sender_control='<p>'+('Uploads are approved automatically.' if automatic else 'Uploads will wait for approval.')+'</p>'
     return '''<style>.upload-result::before{display:inline-flex;align-items:center;justify-content:center;width:1.2em;height:1.2em;margin-right:.4em;border-radius:50%;font-weight:700;line-height:1;content:"·";color:var(--sub)}.upload-result[data-upload-state="received"]::before{content:"✓";background:#16803d;color:white}.upload-result[data-upload-state="uploading"]::before{content:"↻";color:#38bdf8}.upload-result[data-upload-state="failed"]::before{content:"×";background:#b91c1c;color:white}.upload-result[data-upload-state="unconfirmed"]::before{content:"?";background:#a16207;color:white}</style><h3>Upload photos and videos</h3>{{SENDER}}<p><label>Save as (optional, enter before choosing one file) <input id="upload-name" type="text" maxlength="180" placeholder="Keep original filename" style="width:min(460px,90vw)"></label></p><div id="upload-drop" class="upload-drop" role="button" tabindex="0" aria-label="Choose or drop photos and videos">Drop one or more photos and videos here, or click to choose files. Uploads start immediately.</div><input id="mediafile" type="file" multiple hidden accept=".jpg,.jpeg,.png,.bmp,.mp4,.mov,.heic,.heif,video/quicktime,image/jpeg,image/png,image/bmp,video/mp4"><p id="uploadresult" role="status">Choose one or more files to begin.</p><progress id="upload-progress" max="100" value="0" hidden aria-label="Upload progress" style="width:min(100%,34rem);height:20px"></progress><p id="upload-progress-text" role="status"></p><ol id="batch-results" hidden style="overflow-wrap:anywhere;max-height:16rem;overflow:auto"></ol><button type="button" hidden id="refresh-uploads">Refresh page and upload history</button><details class="import-history"><summary>Upload log</summary><h3>Your recent uploads</h3><ol id="upload-log" style="overflow-wrap:anywhere;max-height:18rem;overflow:auto">{{HISTORY}}</ol></details><script>(()=>{const file=document.querySelector("#mediafile"),drop=document.querySelector("#upload-drop"),name=document.querySelector("#upload-name"),result=document.querySelector("#uploadresult");
 const list=document.getElementById('batch-results'),refresh=document.getElementById('refresh-uploads');
-function uploadWithProgress(form,progress){
+async function sendMedia(form,f,progress){
+ const size=8*1024*1024;
+ if(f.size<=size||!/[.](mp4|mov)$/i.test(f.name))return uploadWithProgress(form,progress);
+ let key='';
+ for(let start=0;start<f.size;start+=size){
+  const end=Math.min(f.size,start+size);
+  form.set('file',f.slice(start,end),f.name);
+  form.set('total',String(f.size));form.set('offset',String(start));form.set('key',key);
+  const response=await uploadWithProgress(form,(n,total)=>progress(start+(total?Math.floor((end-start)*n/total):0),f.size),'/api/upload/chunk');
+  if(!response.ok||end===f.size)return response;
+  const part=await response.json();
+  if(!part.key)throw Error('Missing upload acknowledgement');
+  key=part.key;
+ }
+}
+function uploadWithProgress(form,progress,path='/api/upload'){
  return new Promise((resolve,reject)=>{
   const xhr=new XMLHttpRequest(),encoder=new TextEncoder();let controller,offset=0,started=false;
   const stream=new ReadableStream({start(value){controller=value}});
   const chunk=()=>{const text=xhr.responseText.slice(offset);offset=xhr.responseText.length;if(text)controller.enqueue(encoder.encode(text))};
-  xhr.open('POST','/api/upload');
+  xhr.open('POST',path);
   xhr.upload.onprogress=event=>progress(event.loaded,event.lengthComputable?event.total:null);
   xhr.onreadystatechange=()=>{
    if(xhr.readyState===2&&xhr.status){
@@ -1085,7 +1233,7 @@ async function uploadQueue(){
    form.append('stream_result','true');form.append('progress_events','true');form.append('file',f);form.append('save_as',item.rename);
    transferBar.hidden=false;transferBar.value=0;transferBar.setAttribute('aria-label','Upload progress');
    transferText.textContent='Starting upload '+(i+1)+' of '+files.length+'…';
-   const response=await uploadWithProgress(form,(loaded,total)=>{
+   const response=await sendMedia(form,f,(loaded,total)=>{
     if(total){
      const percent=Math.min(100,Math.round(loaded/total*100));transferBar.value=percent;
      transferText.textContent='File '+(i+1)+' of '+files.length+' · '+percent+'% · '+(loaded/1048576).toFixed(1)+' / '+(total/1048576).toFixed(1)+' MB'+(loaded>=total?' · Processing…':'');
@@ -2623,7 +2771,12 @@ def memory_free():
 def health_loop():
     health.info('PhotoView %s started',VERSION)
     last=0
+    last_cleanup=-600
     while True:
+        if time.monotonic()-last_cleanup>=600:
+            last_cleanup=time.monotonic()
+            try:clean_video_parts()
+            except OSError:health.warning('Video cleanup unavailable')
         try:
             if 'display_health_tick' in globals():display_health_tick()
         except Exception:health.exception('Display diagnostics check failed')
@@ -4006,6 +4159,10 @@ def pending_queue(user,revision=''):
     result['html']=head+''.join(pending_item(row) for row in rows)
     return result
 
+@app.get('/api/submissions/pending-count')
+def sidebar_pending_count(u=Depends(require_media_manager)):
+    return dict(count=pending_count())
+
 @app.get('/api/submissions/pending')
 def pending_submissions(revision:str='',u=Depends(require_media_manager)):
     return pending_queue(u,revision)
@@ -4045,7 +4202,7 @@ document.getElementById('change-password').onsubmit=async function(e){
 </script>'''
     elif section=='maintenance':
         if u['role']!='Admin':raise HTTPException(403)
-        body=APPLICATION_RESTART_HTML+maintenance.panel(VERSION)
+        body=APPLICATION_RESTART_HTML+video_limit_panel()+maintenance.panel(VERSION)
     elif section=='people':
         if u['role']!='Admin':raise HTTPException(403,'Admin access required')
         body=people_page()
@@ -5905,16 +6062,24 @@ async def receive_submission(req:Request):
     with connect() as db: cur=db.execute('INSERT INTO submissions(sender,filename,stored_name,received_at) VALUES(?,?,?,?)',(sender,name,stored,datetime.now(timezone.utc).isoformat())); ident=cur.lastrowid
     return {'id':ident,'state':'pending'}
 
+def stage_video(stream,target,limit):
+    if isinstance(stream,Path):
+        if stream.stat().st_size>limit:raise HTTPException(413,'Video exceeds '+video_limit_label(limit//1048576))
+        stream.replace(target)
+        return
+    with target.open('xb') as out:
+        while block:=stream.read(1024*1024):
+            if out.tell()+len(block)>limit:raise HTTPException(413,'Video exceeds '+video_limit_label(limit//1048576))
+            out.write(block)
+
 def convert_mov(stream,sender,name,actor,state=None):
     if LOW_MEMORY:raise HTTPException(415,"Please convert MOV videos to H.264 MP4 before uploading in Pi 3 mode.")
     from tempfile import TemporaryDirectory
     with TemporaryDirectory(dir=PENDING) as tmp:
         source=Path(tmp)/'input.mov'
         output=Path(tmp)/'converted.mp4'
-        with source.open('xb') as dest:
-            while block:=stream.read(1024*1024):
-                if dest.tell()+len(block)>500*1024*1024:raise HTTPException(413,'MOV videos must be 500 MB or smaller')
-                dest.write(block)
+        limit=video_limit_mb()*1048576
+        stage_video(stream,source,limit)
         args=['-v','error','-protocol_whitelist','file','-f','mov']
         try:
             probe=subprocess.run(['ffprobe',*args,'-select_streams','V:0','-show_entries','stream=codec_name,pix_fmt:format=duration','-of','json',str(source)],capture_output=True,timeout=20)
@@ -5926,24 +6091,19 @@ def convert_mov(stream,sender,name,actor,state=None):
             track=tracks[0]
             copy=track.get('codec_name')=='h264' and track.get('pix_fmt')=='yuv420p'
             video=['-c:v','copy'] if copy else ['-vf','scale=trunc(iw/2)*2:trunc(ih/2)*2','-c:v','libx264','-threads','2','-preset','veryfast','-crf','22','-pix_fmt','yuv420p']
-            run=subprocess.run(['ffmpeg','-nostdin','-stats_period','0.25','-progress',str(progress_path),'-xerror',*args,'-threads','2','-i',str(source),'-map','0:V:0','-map','0:a:0?',*video,'-c:a','aac','-ac','2','-fs','530000000',str(output)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3600)
+            run=subprocess.run(['ffmpeg','-nostdin','-stats_period','0.25','-progress',str(progress_path),'-xerror',*args,'-threads','2','-i',str(source),'-map','0:V:0','-map','0:a:0?',*video,'-c:a','aac','-ac','2','-fs',str(limit+1048576),str(output)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3600)
             if run.returncode or not output.is_file():raise HTTPException(415,'MOV conversion failed. Export as H.264 MP4 with AAC audio.')
-            if output.stat().st_size>500*1024*1024:raise HTTPException(413,'Converted MP4 exceeds 500 MB.')
+            if output.stat().st_size>limit:raise HTTPException(413,'Converted MP4 exceeds '+video_limit_label(limit//1048576))
         except FileNotFoundError:raise HTTPException(503,'MOV conversion requires FFmpeg.')
         except subprocess.TimeoutExpired:raise HTTPException(415,'MOV conversion timed out.')
         if state is not None:state['saving']=True
-        with output.open('rb') as converted:
-            return store_mp4(converted,sender,Path(name).stem+'.mp4',actor,name+' — converted to MP4 ('+track.get('codec_name','unknown')+')')
+        return store_mp4(output,sender,Path(name).stem+'.mp4',actor,name+' — converted to MP4 ('+track.get('codec_name','unknown')+')')
 
 def store_mp4(stream,sender,name,actor,description=None):
     stored=token_urlsafe(18)+'.mp4'
     target=PENDING/stored
     try:
-        with target.open('xb') as out:
-            while block:=stream.read(1024*1024):
-                if out.tell()+len(block)>500*1024*1024:
-                    raise HTTPException(413,'MP4 videos must be 500 MB or smaller')
-                out.write(block)
+        stage_video(stream,target,video_limit_mb()*1048576)
         with target.open('rb') as inp:
             if inp.read(12)[4:8]!=b'ftyp':
                 raise HTTPException(415,'Invalid MP4 header')
@@ -6018,6 +6178,8 @@ async def logged_upload(sender,file,save_as,u,state=None):
     except Exception:
         audit(u['username'],'upload_failed',f'{(file.filename or "upload")[:150]} — Server error. Check Pending before retrying.')
         raise
+    finally:
+        if isinstance(file.file,Path):file.file.unlink(missing_ok=True)
 
 async def receive_web_upload(sender,file,save_as,u,state=None):
     original=safe_media_filename(file.filename or 'upload'); suffix=Path(original).suffix.lower()

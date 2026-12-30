@@ -535,6 +535,10 @@ def panel(version):
 #maint [role=tab][aria-selected=false]{background:var(--field);color:var(--text)}
 #maint [role=tab][aria-selected=true]{background:var(--accent);color:var(--ink);font-weight:700}
 #maint [role=tabpanel]{margin-top:0;border-top-left-radius:0}
+#maint #m-methods{margin:0 0 16px;gap:6px;border:0}
+#maint #m-methods button{flex:0 1 150px;border-radius:8px;padding:8px 16px}
+#m-password-alert{position:fixed;inset:0;margin:auto;width:min(400px,90vw);box-sizing:border-box;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--text);padding:24px;text-align:center}
+#m-password-alert::backdrop{background:#050b15a8}
 #maint button[aria-pressed=false],#maint .quiet{background:transparent;border:1px solid var(--line);color:var(--text)}
 #maint article,#maint aside{display:block;position:static;width:auto;background:var(--field);padding:18px;border-radius:14px;border:1px solid var(--line);margin:14px 0;overflow-wrap:anywhere}
 #maint h3{margin:0 0 8px}#maint input,#maint select{max-width:100%;box-sizing:border-box}
@@ -543,32 +547,41 @@ def panel(version):
 </style>
 <div id="maint"><small>Installed vVERSION_NUMBER · FREE_SPACE GB free on the Pi</small> <a href="/api/maintenance/health" target="_blank" rel="noopener">View health log</a>
 <div role="tablist" aria-label="Maintenance tasks"><button type="button" role="tab" id="m-tab-update" data-page="update" aria-controls="m-task-panel" aria-selected="true" tabindex="0">Updates</button><button type="button" role="tab" id="m-tab-backup" data-page="backup" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Full backup</button><button type="button" role="tab" id="m-tab-restore" data-page="restore" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Restore</button><button type="button" role="tab" id="m-tab-clean" data-page="clean" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Clean install</button><button type="button" role="tab" id="m-tab-keys" data-page="keys" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Signing keys</button></div>
-<article id="m-task-panel" role="tabpanel" aria-labelledby="m-tab-update"><div id="m-update"><h3>GitHub updates</h3>
-<label>Public GitHub repository <input id="m-repo" placeholder="owner/repository" style="width:min(100%,26rem)"></label>
-<p><label><input type="checkbox" id="m-auto" checked> Check automatically for stable releases</label></p>
-<label>Check for updates every <select id="m-interval" disabled><option value="1800">30 minutes</option><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400" selected>1 day</option><option value="604800">1 week</option></select></label>
+<article id="m-task-panel" role="tabpanel" aria-labelledby="m-tab-update"><div id="m-update">
+<div id="m-methods" role="tablist" aria-label="Update source">
+<button type="button" role="tab" id="m-github-tab" aria-selected="true" aria-controls="m-github-panel">GitHub</button>
+<button type="button" role="tab" id="m-usb-tab" aria-selected="false" aria-controls="m-usb-panel" tabindex="-1">USB</button>
+</div>
+<div role="tabpanel" id="m-github-panel" aria-labelledby="m-github-tab"><h3>GitHub updates</h3>
+<label>Public GitHub repository <input data-lpignore="true" id="m-repo" placeholder="owner/repository" style="width:min(100%,26rem)"></label>
+<p><label><input data-lpignore="true" type="checkbox" id="m-auto" checked> Check automatically for stable releases</label></p>
+<label>Check for updates every <select data-lpignore="true" id="m-interval" disabled><option value="1800">30 minutes</option><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400" selected>1 day</option><option value="604800">1 week</option></select></label>
 <p><small id="m-interval-status" role="status">Interval changes save automatically.</small></p>
 <p><small>Save and check now checks immediately. Scheduled checks run while PhotoView is running.</small></p>
-<p><label><input type="checkbox" id="m-install"> Automatically install verified updates</label></p>
+<p><label><input data-lpignore="true" type="checkbox" id="m-install"> Automatically install verified updates</label></p>
 <button id="m-check" class="quiet">Save and check now</button>
 <p id="m-ghstate" role="status"></p>
 <button id="m-get" hidden>Download and verify</button>
 <p><small>Automatic installation downloads signed stable releases and restarts PhotoView. Leave it off to install manually. Failed releases are not retried automatically. Clear the repository and save to disconnect.</small></p>
-<hr><h3>USB or local update</h3><p>Use a signed .pvu release. PhotoView checks its signature and version before you install. Your albums, accounts and settings stay in place.</p></div>
+</div><div role="tabpanel" id="m-usb-panel" aria-labelledby="m-usb-tab" hidden><h3>USB or local update</h3><p>Use a signed .pvu release. PhotoView checks its signature and version before you install. Your albums, accounts and settings stay in place.</p></div></div>
 <div id="m-backup" hidden><h3>Full encrypted backup</h3><p>Includes the app release, accounts, settings, photos, videos, pending uploads, music, people, events, logs and mailbox credentials. Keep your password safe. It cannot be recovered.</p><p>Download the backup and a clean installer for recovery on a replacement Pi. Device settings such as Wi-Fi, OS and TLS certificates stay on the device.</p></div>
 <div id="m-clean" hidden><h3>Set up another Raspberry Pi</h3><p>Creates a separate installer ZIP for a matching Raspberry Pi OS setup. Includes the application, Python packages and face models. No accounts, photos, personal settings or passwords are copied.</p><p>Follow START HERE.txt on the new Pi. Setup creates one admin with a temporary password. This Pi is unchanged.</p></div>
 <div id="m-restore" hidden><h3>Restore a full backup</h3><p>Use a trusted .pvb backup. Restoring replaces this library, accounts and settings. Download a current backup first. You will sign in with an account from the backup. Newer installed software is retained.</p></div>
 <div id="m-keys" hidden>RELEASE_KEYS_CONTENT</div>
-<div id="m-source"><label>USB file <select id="m-usb"><option value="">Choose a file on this computer</option></select></label><button class="quiet" id="m-scan">Scan USB</button> <small id="m-found"></small>
-<p>Put the file at the top level of a FAT or exFAT drive, or choose it below.</p><input type="file" id="m-file"></div>
-<div id="m-secret" hidden><label>Backup password <input type="password" autocomplete="new-password" id="m-pass" placeholder="12 or more characters"></label>
-<label id="m-repeat">Repeat password <input type="password" autocomplete="new-password" id="m-pass2"></label>
-<label style="display:flex;align-items:center;gap:8px;width:fit-content;cursor:pointer"><input type="checkbox" id="m-reveal" style="width:1.15rem;height:1.15rem;margin:0"> Show password</label>
+<div id="m-source"><label>USB file <select data-lpignore="true" id="m-usb"><option value="">Choose a file on this computer</option></select></label><button class="quiet" id="m-scan">Scan USB</button> <small id="m-found"></small>
+<p>Put the file at the top level of a FAT or exFAT drive, or choose it below.</p><input data-lpignore="true" type="file" id="m-file"></div>
+<div id="m-secret" hidden><label>Backup password <input data-lpignore="true" type="password" autocomplete="new-password" id="m-pass" placeholder="12 or more characters"></label>
+<label id="m-repeat">Repeat password <input data-lpignore="true" type="password" autocomplete="new-password" id="m-pass2"></label>
+<label style="display:flex;align-items:center;gap:8px;width:fit-content;cursor:pointer"><input data-lpignore="true" type="checkbox" id="m-reveal" style="width:1.15rem;height:1.15rem;margin:0"> Show password</label>
 <small id="m-hint"></small><br>
 <small>Use HTTPS on a trusted network for passwords and downloads.</small></div>
-<p><button id="m-run">Verify update</button></p></article>
+<p id="m-action"><button id="m-run">Verify update</button></p>
+<dialog id="m-password-alert" role="alertdialog" aria-labelledby="m-alert-title" aria-describedby="m-alert-text">
+<h3 id="m-alert-title">Backup password required</h3>
+<p id="m-alert-text">Please enter a password to continue with the backup.</p>
+<form method="dialog"><button autofocus>OK</button></form></dialog></article>
 <div id="m-feedback"><progress id="m-progress" aria-label="Update progress" style="width:100%;accent-color:var(--accent)" max="100" hidden></progress><p id="m-note" role="status"></p><p id="m-error" role="alert" class="status-error"></p>
-<article id="m-review" hidden><h3 id="m-title"></h3><p id="m-warning"></p><label id="m-label"></label><input id="m-confirm" autocomplete="off"> <button id="m-apply">Apply and restart</button> <button class="quiet" id="m-cancel">Cancel</button></article></div><div id="m-home"></div>
+<article id="m-review" hidden><h3 id="m-title"></h3><p id="m-warning"></p><label id="m-label"></label><input data-lpignore="true" id="m-confirm" autocomplete="off"> <button id="m-apply">Apply and restart</button> <button class="quiet" id="m-cancel">Cancel</button></article></div><div id="m-home"></div>
 <div id="m-downloads"><h3>Downloads on this Pi</h3><small>Save a copy off the Pi. Removing a download here does not affect your library.</small><div id="m-files"></div></div></div>
 <script>(()=>{
 const el=id=>document.getElementById('m-'+id),buttons=[...document.querySelectorAll('#maint [data-page]')];
@@ -580,6 +593,28 @@ function revealPassword(visible){
 }
 el('reveal').onchange=()=>revealPassword(el('reveal').checked);
 window.addEventListener('pagehide',()=>revealPassword(false));
+const methods=[el('github-tab'),el('usb-tab')];
+let usbMode=false,missingField;
+function updateSource(usb){
+ usbMode=usb;
+ methods.forEach((button,i)=>{
+  const selected=i===Number(usb);
+  button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;
+  document.getElementById(button.getAttribute('aria-controls')).hidden=!selected;
+ });
+ el('source').hidden=mode!=='restore'&&!(mode==='update'&&usb);
+ el('action').hidden=mode==='keys'||(mode==='update'&&!usb);
+}
+methods.forEach((button,i)=>{
+ button.onclick=()=>updateSource(i===1);
+ button.onkeydown=e=>{
+  if(working||staged||!['ArrowRight','ArrowLeft','Home','End'].includes(e.key))return;
+  e.preventDefault();
+  const next=e.key==='Home'?0:e.key==='End'?1:1-i;
+  methods[next].click();methods[next].focus();
+ };
+});
+el('password-alert').onclose=()=>missingField?.focus();
 function show(page){
  revealPassword(false);
  el('hint').textContent=page==='backup'?'Save this password. You will need it to restore this backup.':'Enter the password chosen when this backup was created.';
@@ -587,7 +622,7 @@ function show(page){
  for(const b of buttons){const selected=b.dataset.page===page;b.setAttribute('aria-selected',String(selected));b.tabIndex=selected?0:-1;el(b.dataset.page).hidden=!selected}
  el('task-panel').setAttribute('aria-labelledby','m-tab-'+page);
  el('secret').hidden=!['backup','restore'].includes(page);el('repeat').hidden=page!=='backup';
- el('source').hidden=!['update','restore'].includes(page);el('file').accept=page==='update'?'.pvu':'.pvb';
+ updateSource(usbMode);el('file').accept=page==='update'?'.pvu':'.pvb';
  el('file').value=el('pass').value=el('pass2').value=el('error').textContent='';
  el('usb').replaceChildren(new Option('Choose a file on this computer',''));el('file').disabled=false;el('found').textContent='';
  el('run').textContent=names[page]||'';el('run').hidden=page==='keys';
@@ -632,7 +667,7 @@ el('check').onclick=async()=>{
 };
 function feedback(github,busy,ready,pct){
  const bar=el('progress');
- (github && mode==='update'?el('get'):el('home')).after(el('feedback'));
+ el('home').after(el('feedback'));
  bar.hidden=!busy&&!ready;
  if(ready)bar.value=100;else if(Number.isFinite(pct))bar.value=pct;else bar.removeAttribute('value');
  el('get').textContent=github&&ready?'Verified · Ready to install':github&&busy?'Update in progress…':(el('install').checked?'Download and install':'Download and verify');
@@ -644,7 +679,7 @@ el('get').onclick=async()=>{
 };
 
 function fail(e){el('progress').hidden=true;el('get').textContent='Download and verify';el('error').textContent=e.message;working=false;lock()}
-function lock(){for(const b of [...buttons,el('get'),el('scan'),el('run')])b.disabled=working||staged}
+function lock(){for(const b of [...buttons,...methods,el('get'),el('scan'),el('run')])b.disabled=working||staged}
 buttons.forEach((b,i)=>{b.onclick=()=>show(b.dataset.page);b.onkeydown=e=>{if(working||staged)return;const n={ArrowRight:(i+1)%buttons.length,ArrowLeft:(i+buttons.length-1)%buttons.length,Home:0,End:buttons.length-1}[e.key];if(n!==undefined){e.preventDefault();buttons[n].click();buttons[n].focus()}}});
 el('usb').onchange=()=>el('file').disabled=!!el('usb').value;
 el('scan').onclick=async()=>{
@@ -680,7 +715,12 @@ async function status(){
  if(working||(staged&&s.github&&el('install').checked))timer=setTimeout(pollStatus,s.github?350:2000)
 }
 el('run').onclick=async()=>{
- if(working||staged)return;
+ if(working||staged||(mode==='update'&&!usbMode))return;
+ if(mode==='backup'&&(!el('pass').value.trim()||!el('pass2').value)){
+  missingField=el('pass').value.trim()?el('pass2'):el('pass');
+  el('alert-text').textContent=missingField===el('pass')?'Please enter a password to continue with the backup.':'Please repeat your password to continue with the backup.';
+  el('error').textContent='';el('password-alert').showModal();return;
+ }
  working=true;lock();el('error').textContent='';
  try{
  const data={action:mode};
@@ -739,7 +779,7 @@ RELEASE_KEYS_PANEL=r'''<section id="release-key-panel" class="settings-card"><h2
 <script>(()=>{const dialog=document.getElementById('release-keys-guide'),button=document.getElementById('release-keys-readme');button.onclick=()=>dialog.showModal();dialog.addEventListener('close',()=>button.focus())})();</script>
 <p>PhotoView verifies every installer update against a trusted public key. Private signing keys stay with the release maintainer; never enter or upload one here.</p>
 <div id="release-key-list"></div><label for="release-key-input">Additional public verification key</label><br>
-<textarea id="release-key-input" rows="3" style="width:100%;max-width:48rem" placeholder="ssh-ed25519 AAAA…" spellcheck="false" autocomplete="off"></textarea>
+<textarea data-lpignore="true" id="release-key-input" rows="3" style="width:100%;max-width:48rem" placeholder="ssh-ed25519 AAAA…" spellcheck="false" autocomplete="off"></textarea>
 <p>Only add a public key from your trusted PhotoView maintainer. Compare its fingerprint with the maintainer’s published fingerprint before trusting it.</p>
 <button type="button" id="release-key-inspect">Check public key</button><p id="release-key-preview" role="status"></p>
 <button type="button" id="release-key-add" hidden>Trust this public key</button><p id="release-key-result" role="status"></p>
