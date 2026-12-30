@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.118"
+VERSION = "0.9.33.119"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -474,7 +474,7 @@ body{background:radial-gradient(ellipse at top right,var(--glow),transparent 52%
 body:not(.signin){padding-left:232px}
 header,main{max-width:1440px;margin:auto;padding:26px clamp(18px,3vw,50px);background:none}
 header{flex-wrap:nowrap;padding-bottom:16px}header h1{letter-spacing:-.04em;font-weight:650;margin:0}
-main{padding-top:10px}header small,small,.account small,.access-note,.status-unknown{color:var(--sub)}
+main{padding-top:10px}header small,small,.account small,.status-unknown{color:var(--sub)}
 .account .account-role,code,a,.open-media,.status-ok{color:var(--accent)}.status-error{color:var(--danger)}
 .account{position:relative;max-width:48%}.account-menu{position:static}.account-menu form{right:0;left:auto;top:calc(100% + 10px);width:min(248px,90vw);padding:16px;border-radius:16px;box-shadow:0 16px 45px #0004}
 .account-menu button,.account-menu select{width:100%;margin-top:8px}.account-menu button{background:var(--field);color:var(--text);margin-top:16px}
@@ -836,9 +836,9 @@ def page(title,content,user):
     account_css=""".account-menu{position:relative}.account-menu summary{cursor:pointer;list-style:none}.account-menu summary::-webkit-details-marker{display:none}.account-menu summary:hover,.account-menu[open] summary{background:#315f98}.account-menu form{position:absolute;top:100%;left:0;z-index:50;padding:5px;background:#252e3c;border:1px solid #53667a;border-radius:10px;box-shadow:0 8px 18px #0006}.account-menu button{white-space:nowrap}.account-menu button:hover{background:#394b63}header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}header h1{margin:5px 0 0;font-size:clamp(22px,3vw,32px)}.account{display:flex;align-items:center;gap:12px;margin-left:auto;max-width:100%;font-size:15px}.account div{min-width:0;overflow-wrap:anywhere}.account small{display:block;font-size:13px;line-height:1.5}.account .account-role{color:#91ceff;font-weight:600}.avatar{flex:none;width:46px;height:46px;border:1px solid #6098cf;background:#23446a;color:#e5f4ff;border-radius:50%;display:grid;place-items:center;font-size:17px;font-weight:700}@media(max-width:600px){header{gap:12px}.account{order:-1;width:100%;justify-content:flex-end}.avatar{width:38px;height:38px;font-size:15px}.account small{font-size:12px}}"""
 
     nav=navigation(title,user)
-    grouping_script='''<script>(()=>{const root=document.querySelector("article"),children=[...root.children];let card=null;for(const node of children){if(node.matches("script,.access-note"))continue;if(node.matches("h2,h3")){card=document.createElement("section");card.className="settings-card";root.insertBefore(card,node);card.append(node)}else if(!card){card=document.createElement("section");card.className="settings-card";root.insertBefore(card,node);card.append(node)}else card.append(node)}})()</script>'''
+    grouping_script='''<script>(()=>{const root=document.querySelector("article"),children=[...root.children];let card=null;for(const node of children){if(node.matches("script"))continue;if(node.matches("h2,h3")){card=document.createElement("section");card.className="settings-card";root.insertBefore(card,node);card.append(node)}else if(!card){card=document.createElement("section");card.className="settings-card";root.insertBefore(card,node);card.append(node)}else card.append(node)}})()</script>'''
     ui_trace='''<script>document.addEventListener("click",e=>{const b=e.target.closest("button,input[type=submit],[role=button]");if(!b)return;const label=(b.getAttribute("aria-label")||b.innerText||b.value||b.id||b.tagName).replace(/\\s+/g," ").trim().slice(0,80);fetch("/api/ui-event",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({page:document.querySelector("h1")?.innerText||"Page",button:label}),keepalive:true}).catch(()=>{})},true)</script>'''
-    return f'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)} · PhotoView</title><style>*{{box-sizing:border-box}}body{{margin:0;background:#10141d;color:#edf2f8;font:16px system-ui}}header{{background:#191f2b;padding:20px 4vw}}header small,small{{color:#a7b6cb}}main{{padding:24px 4vw}}nav{{display:flex;gap:8px;flex-wrap:wrap}}nav a,button{{padding:10px 14px;border-radius:9px;background:#252e3c;color:#d7e4f5;text-decoration:none;border:0;cursor:pointer}}nav a.active{{background:#315f98;color:#fff;box-shadow:inset 0 -3px #72c4ff}}article{{margin-top:20px;padding:22px;background:#191f2b;border:1px solid #30394a;border-radius:14px}}.settings-card{{min-width:0;margin:0 0 16px;padding:18px 20px;background:#202735;border:1px solid #394456;border-radius:12px;box-shadow:0 3px 12px #0002}}.settings-card h2,.settings-card h3{{margin-top:0}}.settings-card>section{{margin:12px 0;padding:14px;background:#1a2230;border:1px solid #394456;border-radius:10px}}.settings-card table{{display:block;overflow-x:auto}}.status-ok{{color:#75dfa0}}.status-error{{color:#ff8d8d}}.status-unknown{{color:#c4cedd}}.pending-item{{margin:12px 0;padding:14px;background:#1a2230;border:1px solid #394456;border-radius:10px}}.media-entry{{position:relative;padding:7px 0}}.media-preview{{display:none;position:absolute;z-index:5;left:clamp(220px,32vw,460px);top:0;width:min(380px,calc(100vw - 48px));padding:8px;background:#10141d;border:1px solid #57677c;border-radius:8px;box-shadow:0 8px 25px #0009}}.media-entry:hover .media-preview,.media-entry:focus-within .media-preview{{display:block}}.media-preview img,.media-preview video{{display:block;width:100%;max-height:260px;object-fit:contain;background:#000}}.open-media{{display:inline-block;margin-left:10px}}.media-viewer{{display:block;width:min(100%,1200px);max-height:78vh;object-fit:contain;background:#080a0e;border-radius:10px}}.database-layout{{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(320px,.8fr);gap:18px;align-items:start}}.database-folders{{min-width:0}}.database-preview-panel{{position:sticky;top:18px;min-height:360px;padding:16px;background:#1a2230;border:1px solid #394456;border-radius:10px}}.database-preview-image{{display:block;width:100%;max-height:72vh;object-fit:contain;background:#080a0e;border-radius:8px;margin:10px 0}}.database-tools{{margin:0 0 14px;padding:10px;background:#1a2230;border:1px solid #394456;border-radius:9px}}.upload-drop{{margin:10px 0;padding:26px 18px;text-align:center;border:2px dashed #6683a3;border-radius:12px;background:#1a2230;color:#cbd9eb;cursor:pointer}}.upload-drop.upload-dragging{{border-color:#43b5ff;background:#18324a;color:#fff}}.folder-drop>summary{{padding:4px;border-radius:7px}}.folder-drop.drag-over>summary{{background:#285478;outline:2px dashed #78c9ff}}.media-entry[draggable=true]{{cursor:grab}}.media-entry[draggable=true]:active{{cursor:grabbing}}.access-note{{margin-bottom:0}}input,select{{font:inherit;padding:9px;border-radius:7px;border:1px solid #57677c;background:#10141d;color:white}}table{{border-collapse:collapse;width:100%}}td,th{{padding:8px;border-bottom:1px solid #30394a;text-align:left}}code{{color:#9fd3ff}}@media(max-width:760px){{main{{padding:16px 4vw}}article{{padding:14px}}.settings-card{{padding:14px}}.database-layout{{grid-template-columns:1fr}}.database-preview-panel{{position:static;min-height:220px}}.media-preview{{left:0;top:calc(100% + 4px);width:min(360px,calc(100vw - 48px))}}}}{account_css}{THEME_CSS}</style>{THEME_SCRIPT}</head><body><script>addEventListener("pageshow",e=>{{if(e.persisted)location.reload()}});document.addEventListener("click",e=>{{if(!e.target.closest(".account-menu"))document.querySelector(".account-menu")?.removeAttribute("open")}});document.addEventListener("keydown",e=>{{if(e.key==="Escape")document.querySelector(".account-menu")?.removeAttribute("open")}})</script><header><div><small class="mobile-brand">PhotoView</small><h1>{escape(title)}</h1></div>{profile}</header><main><nav>{nav}</nav><article>{content}<p class="access-note"><small>Local access only. Use your VPN for remote access.</small></p>{grouping_script}{ui_trace}</article></main></body></html>'''
+    return f'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)} · PhotoView</title><style>*{{box-sizing:border-box}}body{{margin:0;background:#10141d;color:#edf2f8;font:16px system-ui}}header{{background:#191f2b;padding:20px 4vw}}header small,small{{color:#a7b6cb}}main{{padding:24px 4vw}}nav{{display:flex;gap:8px;flex-wrap:wrap}}nav a,button{{padding:10px 14px;border-radius:9px;background:#252e3c;color:#d7e4f5;text-decoration:none;border:0;cursor:pointer}}nav a.active{{background:#315f98;color:#fff;box-shadow:inset 0 -3px #72c4ff}}article{{margin-top:20px;padding:22px;background:#191f2b;border:1px solid #30394a;border-radius:14px}}.settings-card{{min-width:0;margin:0 0 16px;padding:18px 20px;background:#202735;border:1px solid #394456;border-radius:12px;box-shadow:0 3px 12px #0002}}.settings-card h2,.settings-card h3{{margin-top:0}}.settings-card>section{{margin:12px 0;padding:14px;background:#1a2230;border:1px solid #394456;border-radius:10px}}.settings-card table{{display:block;overflow-x:auto}}.status-ok{{color:#75dfa0}}.status-error{{color:#ff8d8d}}.status-unknown{{color:#c4cedd}}.pending-item{{margin:12px 0;padding:14px;background:#1a2230;border:1px solid #394456;border-radius:10px}}.media-entry{{position:relative;padding:7px 0}}.media-preview{{display:none;position:absolute;z-index:5;left:clamp(220px,32vw,460px);top:0;width:min(380px,calc(100vw - 48px));padding:8px;background:#10141d;border:1px solid #57677c;border-radius:8px;box-shadow:0 8px 25px #0009}}.media-entry:hover .media-preview,.media-entry:focus-within .media-preview{{display:block}}.media-preview img,.media-preview video{{display:block;width:100%;max-height:260px;object-fit:contain;background:#000}}.open-media{{display:inline-block;margin-left:10px}}.media-viewer{{display:block;width:min(100%,1200px);max-height:78vh;object-fit:contain;background:#080a0e;border-radius:10px}}.database-layout{{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(320px,.8fr);gap:18px;align-items:start}}.database-folders{{min-width:0}}.database-preview-panel{{position:sticky;top:18px;min-height:360px;padding:16px;background:#1a2230;border:1px solid #394456;border-radius:10px}}.database-preview-image{{display:block;width:100%;max-height:72vh;object-fit:contain;background:#080a0e;border-radius:8px;margin:10px 0}}.database-tools{{margin:0 0 14px;padding:10px;background:#1a2230;border:1px solid #394456;border-radius:9px}}.upload-drop{{margin:10px 0;padding:26px 18px;text-align:center;border:2px dashed #6683a3;border-radius:12px;background:#1a2230;color:#cbd9eb;cursor:pointer}}.upload-drop.upload-dragging{{border-color:#43b5ff;background:#18324a;color:#fff}}.folder-drop>summary{{padding:4px;border-radius:7px}}.folder-drop.drag-over>summary{{background:#285478;outline:2px dashed #78c9ff}}.media-entry[draggable=true]{{cursor:grab}}.media-entry[draggable=true]:active{{cursor:grabbing}}input,select{{font:inherit;padding:9px;border-radius:7px;border:1px solid #57677c;background:#10141d;color:white}}table{{border-collapse:collapse;width:100%}}td,th{{padding:8px;border-bottom:1px solid #30394a;text-align:left}}code{{color:#9fd3ff}}@media(max-width:760px){{main{{padding:16px 4vw}}article{{padding:14px}}.settings-card{{padding:14px}}.database-layout{{grid-template-columns:1fr}}.database-preview-panel{{position:static;min-height:220px}}.media-preview{{left:0;top:calc(100% + 4px);width:min(360px,calc(100vw - 48px))}}}}{account_css}{THEME_CSS}</style>{THEME_SCRIPT}</head><body><script>addEventListener("pageshow",e=>{{if(e.persisted)location.reload()}});document.addEventListener("click",e=>{{if(!e.target.closest(".account-menu"))document.querySelector(".account-menu")?.removeAttribute("open")}});document.addEventListener("keydown",e=>{{if(e.key==="Escape")document.querySelector(".account-menu")?.removeAttribute("open")}})</script><header><div><small class="mobile-brand">PhotoView</small><h1>{escape(title)}</h1></div>{profile}</header><main><nav>{nav}</nav><article>{content}{grouping_script}{ui_trace}</article></main></body></html>'''
 
 def upload_description(event):
         ok=event['action']=='upload_received'
@@ -879,6 +879,7 @@ def import_history(before:int=0,u=Depends(current_user),source:str="all",failed:
     return dict(entries=entries,cursor=rows[99]['id'] if len(rows)>100 else 0)
 
 def import_tabs(upload,usb=None,online=False):
+    upload+='<p style="margin:20px 0 0"><small>Photos up to 25 MB · MP4 and MOV videos up to 500 MB. MOV files are converted to MP4 on the Pi. Use H.264 video and AAC audio for reliable playback.</small></p>'
     panels=([('usb','USB',usb)] if usb else [])+[('upload','Upload',upload),('logs','Logs','''<h3>Import history</h3>
 <label>Source <select id="history-source"><option value="all">All logs</option><option value="usb">USB only</option><option value="upload">Upload only</option></select></label>
 <label><input type="checkbox" id="history-failed"> Failed only</label>
@@ -968,11 +969,10 @@ def upload_panel(user):
         history.append(f'<li class="upload-result" data-upload-state="{state}"><strong>{escape(label)}</strong> · {escape(detail)} · {escape(str(format_timestamp(event["at"])))}</li>')
     if user['role']=='Admin':
         sender_control='<p><label><input id="upload-auto" type="checkbox" autocomplete="off" '+('checked' if automatic else '')+'> Auto-approve new uploads from all accounts</label> <span role="status" id="upload-auto-result"></span></p>'
-        sender_control+='<label>Sender email <input id="sender" type="email" value="'+escape(user.get('email',''),quote=True)+'" required></label>'
     else:
-        sender_control='<label>Your account email <input id="sender" type="email" value="'+escape(user.get('email',''),quote=True)+'" disabled></label><p>Your upload will be attributed to this account ' + ('and approved automatically.' if automatic else 'and wait for admin approval.')+'</p>'
-    return '''<style>.upload-result::before{display:inline-flex;align-items:center;justify-content:center;width:1.2em;height:1.2em;margin-right:.4em;border-radius:50%;font-weight:700;line-height:1;content:"·";color:var(--sub)}.upload-result[data-upload-state="received"]::before{content:"✓";background:#16803d;color:white}.upload-result[data-upload-state="uploading"]::before{content:"↻";color:#38bdf8}.upload-result[data-upload-state="failed"]::before{content:"×";background:#b91c1c;color:white}.upload-result[data-upload-state="unconfirmed"]::before{content:"?";background:#a16207;color:white}</style><h3>Upload photos and videos</h3><p>Photos up to 25 MB · MP4 and MOV videos up to 500 MB. MOV files are converted to MP4 on the Pi. Use H.264 video and AAC audio for reliable playback.</p>{{SENDER}}<p><label>Save as <input id="upload-name" type="text" maxlength="180" placeholder="Keep original filename" style="width:min(460px,90vw)"></label></p><div id="upload-drop" class="upload-drop" role="button" tabindex="0" aria-label="Choose or drop photos and videos">Drop photos and videos here, or click to choose files</div><input id="mediafile" type="file" multiple hidden accept=".jpg,.jpeg,.png,.bmp,.mp4,.mov,.heic,.heif,video/quicktime,image/jpeg,image/png,image/bmp,video/mp4"><button id="upload">Upload</button><p id="uploadresult" role="status">Choose one or more files to begin.</p><progress id="upload-progress" max="100" value="0" hidden aria-label="Upload progress" style="width:min(100%,34rem);height:20px"></progress><p id="upload-progress-text" role="status"></p><ol id="batch-results" hidden style="overflow-wrap:anywhere;max-height:16rem;overflow:auto"></ol><button type="button" hidden id="refresh-uploads">Refresh page and upload history</button><details class="import-history"><summary>Upload log</summary><h3>Your recent uploads</h3><ol id="upload-log" style="overflow-wrap:anywhere;max-height:18rem;overflow:auto">{{HISTORY}}</ol></details><script>(()=>{const file=document.querySelector("#mediafile"),drop=document.querySelector("#upload-drop"),name=document.querySelector("#upload-name"),button=document.querySelector("#upload"),result=document.querySelector("#uploadresult");
-const list=document.getElementById('batch-results'),refresh=document.getElementById('refresh-uploads'),sender=document.getElementById('sender');
+        sender_control='<p>'+('Uploads are approved automatically.' if automatic else 'Uploads will wait for approval.')+'</p>'
+    return '''<style>.upload-result::before{display:inline-flex;align-items:center;justify-content:center;width:1.2em;height:1.2em;margin-right:.4em;border-radius:50%;font-weight:700;line-height:1;content:"·";color:var(--sub)}.upload-result[data-upload-state="received"]::before{content:"✓";background:#16803d;color:white}.upload-result[data-upload-state="uploading"]::before{content:"↻";color:#38bdf8}.upload-result[data-upload-state="failed"]::before{content:"×";background:#b91c1c;color:white}.upload-result[data-upload-state="unconfirmed"]::before{content:"?";background:#a16207;color:white}</style><h3>Upload photos and videos</h3>{{SENDER}}<p><label>Save as (optional, enter before choosing one file) <input id="upload-name" type="text" maxlength="180" placeholder="Keep original filename" style="width:min(460px,90vw)"></label></p><div id="upload-drop" class="upload-drop" role="button" tabindex="0" aria-label="Choose or drop photos and videos">Drop one or more photos and videos here, or click to choose files. Uploads start immediately.</div><input id="mediafile" type="file" multiple hidden accept=".jpg,.jpeg,.png,.bmp,.mp4,.mov,.heic,.heif,video/quicktime,image/jpeg,image/png,image/bmp,video/mp4"><p id="uploadresult" role="status">Choose one or more files to begin.</p><progress id="upload-progress" max="100" value="0" hidden aria-label="Upload progress" style="width:min(100%,34rem);height:20px"></progress><p id="upload-progress-text" role="status"></p><ol id="batch-results" hidden style="overflow-wrap:anywhere;max-height:16rem;overflow:auto"></ol><button type="button" hidden id="refresh-uploads">Refresh page and upload history</button><details class="import-history"><summary>Upload log</summary><h3>Your recent uploads</h3><ol id="upload-log" style="overflow-wrap:anywhere;max-height:18rem;overflow:auto">{{HISTORY}}</ol></details><script>(()=>{const file=document.querySelector("#mediafile"),drop=document.querySelector("#upload-drop"),name=document.querySelector("#upload-name"),result=document.querySelector("#uploadresult");
+const list=document.getElementById('batch-results'),refresh=document.getElementById('refresh-uploads');
 function uploadWithProgress(form,progress){
  return new Promise((resolve,reject)=>{
   const xhr=new XMLHttpRequest(),encoder=new TextEncoder();let controller,offset=0,started=false;
@@ -1007,34 +1007,29 @@ if(auto)auto.onchange=async()=>{
 };
 refresh.onclick=()=>location.reload();
 function selectFiles(input){
- if(busy||!input.length)return;
- files=Array.from(input);
- name.closest('p').hidden=files.length!==1;
- name.value=files.length===1?files[0].name:'';
- button.textContent=files.length===1?'Upload':'Upload '+files.length+' files';
- result.textContent=files.length+' selected · '+(files.reduce((n,f)=>n+f.size,0)/1048576).toFixed(2)+' MB';
- list.replaceChildren();list.hidden=false;
- for(const f of files){
+ if(!input.length)return;
+ if(!busy){files=[];list.replaceChildren();list.hidden=false;refresh.hidden=true}
+ const batch=Array.from(input);
+ const rename=batch.length===1?name.value.trim():'';
+ name.value='';file.value='';
+ for(const f of batch){
+  files.push({file:f,rename});
   const row=document.createElement('li');row.className='upload-result';row.dataset.uploadState='queued';row.textContent=f.name+' · '+(f.size/1048576).toFixed(2)+' MB';list.append(row);
  }
+ if(!busy)uploadQueue();
 }
 file.onchange=()=>selectFiles(file.files);
-drop.onclick=()=>{if(!busy)file.click()};
+drop.onclick=()=>file.click();
 drop.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();drop.click()}};
 for(const event of ['dragenter','dragover','dragleave','drop'])drop.addEventListener(event,e=>{
- e.preventDefault();drop.classList.toggle('upload-dragging',!busy&&(event==='dragenter'||event==='dragover'));
+ e.preventDefault();drop.classList.toggle('upload-dragging',(event==='dragenter'||event==='dragover'));
  if(event==='drop')selectFiles(e.dataTransfer.files);
 });
-button.onclick=async()=>{
- if(busy)return;
- const email=sender.value.trim();
- if(!files.length||!email||!sender.checkValidity()){result.textContent='Choose files and check your email address.';return}
+async function uploadQueue(){
  busy=true;
- const locked=[button,name,file,refresh,sender].filter(el=>!el.disabled);
- locked.forEach(el=>el.disabled=true);
  let received=0;
- for(const [i,f] of files.entries()){
-  const filename=files.length===1&&name.value.trim()||f.name,row=list.children[i];
+ for(const [i,item] of files.entries()){
+  const f=item.file,filename=item.rename||f.name,row=list.children[i];
   result.textContent='Uploading '+(i+1)+' of '+files.length+' · '+filename+' · Keep this page open.';
   row.dataset.uploadState='uploading';
   row.textContent=filename+' · Uploading…';
@@ -1043,7 +1038,7 @@ button.onclick=async()=>{
   let message,uploadState='unconfirmed';
   try{
    const form=new FormData();
-   form.append('stream_result','true');form.append('progress_events','true');form.append('sender',email);form.append('file',f);form.append('save_as',files.length===1?name.value.trim():'');
+   form.append('stream_result','true');form.append('progress_events','true');form.append('file',f);form.append('save_as',item.rename);
    transferBar.hidden=false;transferBar.value=0;transferBar.setAttribute('aria-label','Upload progress');
    transferText.textContent='Starting upload '+(i+1)+' of '+files.length+'…';
    const response=await uploadWithProgress(form,(loaded,total)=>{
@@ -1089,7 +1084,7 @@ button.onclick=async()=>{
  }
  result.textContent=received+' of '+files.length+' received. '+(files.length-received)+' failed or unconfirmed.';
  transferText.textContent=result.textContent;if(received===files.length)transferBar.value=100;
- files=[];file.value='';name.value='';button.textContent='Upload';
+ files=[];busy=false;refresh.hidden=false;
  const pending=document.getElementById('pending-uploads');
  if(received&&pending){
   try{
@@ -1100,7 +1095,7 @@ button.onclick=async()=>{
    pending.replaceChildren(...fresh.childNodes);
   }catch{result.textContent+=' Could not refresh pending approvals. Use Refresh page.'}
  }
- locked.forEach(el=>el.disabled=false);refresh.hidden=false;busy=false;
+
 };
 })()</script>'''.replace('{{SENDER}}',sender_control).replace('{{HISTORY}}',''.join(history) or '<li id="empty-uploads">No uploads yet.</li>')
 
@@ -3955,7 +3950,7 @@ def people_page():
     with connect() as db:events=''.join(opt(str(r['id']),r['name']) for r in db.execute('SELECT id,name FROM birthdays WHERE kind="birthday" AND photo IS NOT NULL ORDER BY name'))
     return PEOPLE_HTML.replace('EVENT_OPTIONS',events).replace('LIBRARY_OPTIONS',files)
 
-ACCOUNT_PERMISSIONS_HTML='''<details class="settings-card"><summary>Account roles and permissions</summary><p>Choose Photo manager for a regular user who manages the photo library and playback. Existing accounts keep their current role until an administrator changes it.</p><div style="overflow:auto"><table><tr><th>Permission</th><th>View only</th><th>Photo manager</th><th>Admin</th></tr><tr><td>Minimum chosen password</td><td>6 characters</td><td>6 characters</td><td>12 characters</td></tr><tr><td>View photos, videos and events</td><td>Yes</td><td>Yes</td><td>Yes</td></tr><tr><td>Submit uploads for approval</td><td>Yes, with account email</td><td>Yes, with account email</td><td>Yes</td></tr><tr><td>Approve or block submitted photos</td><td>No</td><td>Yes</td><td>Yes</td></tr><tr><td>Create folders; rename, move or delete library files</td><td>No</td><td>Yes</td><td>Yes</td></tr><tr><td>Choose slideshow items, order, timing and music</td><td>No</td><td>Yes</td><td>Yes</td></tr><tr><td>Edit people/events, face scanning and USB imports</td><td>No</td><td>No</td><td>Yes</td></tr><tr><td>Accounts, network, integrations, system logs, updates and display hardware</td><td>No</td><td>No</td><td>Yes</td></tr><tr><td>Change own password in My account</td><td>Yes</td><td>Yes</td><td>Yes</td></tr></table></div><p>Photo managers can delete media and approve other people's submissions. They cannot create users, reset other passwords, change roles or edit system settings. Promoting a regular account to Admin requires a new password of at least 12 characters at the next sign-in.</p></details>'''
+ACCOUNT_PERMISSIONS_HTML='''<details class="settings-card"><summary>Account roles and permissions</summary><p>Choose Photo manager for a regular user who manages the photo library and playback. Existing accounts keep their current role until an administrator changes it.</p><div style="overflow:auto"><table><tr><th>Permission</th><th>View only</th><th>Photo manager</th><th>Admin</th></tr><tr><td>Minimum chosen password</td><td>6 characters</td><td>6 characters</td><td>12 characters</td></tr><tr><td>View photos, videos and events</td><td>Yes</td><td>Yes</td><td>Yes</td></tr><tr><td>Submit uploads for approval</td><td>Yes</td><td>Yes</td><td>Yes</td></tr><tr><td>Approve or block submitted photos</td><td>No</td><td>Yes</td><td>Yes</td></tr><tr><td>Create folders; rename, move or delete library files</td><td>No</td><td>Yes</td><td>Yes</td></tr><tr><td>Choose slideshow items, order, timing and music</td><td>No</td><td>Yes</td><td>Yes</td></tr><tr><td>Edit people/events, face scanning and USB imports</td><td>No</td><td>No</td><td>Yes</td></tr><tr><td>Accounts, network, integrations, system logs, updates and display hardware</td><td>No</td><td>No</td><td>Yes</td></tr><tr><td>Change own password in My account</td><td>Yes</td><td>Yes</td><td>Yes</td></tr></table></div><p>Photo managers can delete media and approve other people's submissions. They cannot create users, reset other passwords, change roles or edit system settings. Promoting a regular account to Admin requires a new password of at least 12 characters at the next sign-in.</p></details>'''
 
 
 def manager_approvals():
@@ -5930,7 +5925,10 @@ def store_mp4(stream,sender,name,actor,description=None):
     return {'id':ident,'state':'pending'}
 
 @app.post('/api/upload')
-async def upload_media(sender:str=Form(...),file:UploadFile=File(...),save_as:str=Form(''),u=Depends(current_user),stream_result:bool=Form(False),progress_events:bool=Form(False)):
+async def upload_media(file:UploadFile=File(...),save_as:str=Form(''),u=Depends(current_user),stream_result:bool=Form(False),progress_events:bool=Form(False)):
+    sender=(u.get('email') or '').strip().lower()
+    if len(sender)>254 or not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',sender):
+        sender=f"account-{u['id']}-{u['username']}"
     if stream_result is True and (file.filename or '').lower().endswith('.mov'):
         import asyncio
         from fastapi.responses import StreamingResponse
@@ -5982,14 +5980,16 @@ async def logged_upload(sender,file,save_as,u,state=None):
         raise
 
 async def receive_web_upload(sender,file,save_as,u,state=None):
-    sender=(u.get('email','') if u['role']!='Admin' else sender).strip().lower(); original=safe_media_filename(file.filename or 'upload'); suffix=Path(original).suffix.lower()
-    if not sender: raise HTTPException(400,'Add an email address to your account before uploading')
+    original=safe_media_filename(file.filename or 'upload'); suffix=Path(original).suffix.lower()
     requested=save_as.strip() or original
     if '/' in requested or '\\' in requested: raise HTTPException(400,'File name cannot contain a folder path')
     name=safe_media_filename(requested)
     if not Path(name).suffix: name+=suffix
     if Path(name).suffix.lower()!=suffix: raise HTTPException(400,'Keep the selected file type extension when renaming')
-    if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',sender): raise HTTPException(400,'Enter a valid sender email')
+    if 'id' not in u:
+        sender=sender.strip().lower()
+        if len(sender)>254 or not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',sender):
+            raise HTTPException(400,'Enter a valid sender email')
     if suffix not in ('.jpg','.jpeg','.png','.bmp','.mp4','.heic','.heif','.mov'): raise HTTPException(415,'Supported types: JPG, JPEG, PNG, BMP, MP4, MOV, HEIC, HEIF')
     if suffix=='.mov':
         import asyncio

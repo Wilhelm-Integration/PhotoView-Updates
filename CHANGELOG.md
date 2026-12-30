@@ -1,5 +1,11 @@
 # Changes
 
+## 0.9.33.119
+
+Drop or choose one or more files in **Import → Upload** to start uploading immediately. You can add more files while the queue is running. Keep the page open until the results appear. For a single file, enter an optional name before choosing it.
+
+PhotoView assigns uploads to the signed-in account. Accounts without a valid email use an account-specific folder. Existing approval settings and guest upload checks still apply. File limits appear below the upload log and pending approvals. The shared local access footer has been removed without changing network access.
+
 ## 0.9.33.118
 
 - At startup the HDMI display waits for an Ethernet or Wi-Fi IPv4 address, then shows the IP address, hostname and installed version for 15 seconds. Both addresses appear if both are ready. The card works with photos, videos, YouTube, live streams and empty playlists.
