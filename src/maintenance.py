@@ -529,8 +529,9 @@ def panel(version):
     return r"""<h2>Maintenance</h2>
 <style>
 #maint{max-width:1000px}#maint [hidden]{display:none!important}
-#maint nav{display:flex;flex-wrap:wrap;gap:6px;margin:16px 0 0;width:auto;position:static;background:none;padding:0;border:0;border-bottom:1px solid var(--line)}
-#maint [role=tab]{border:1px solid var(--line);border-radius:10px 10px 0 0;padding:12px 20px;margin:0 0 -1px}
+#maint [role=tablist]{display:flex;flex-flow:row nowrap;gap:4px;margin:12px 0 0;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;border-bottom:1px solid var(--line)}
+#maint [role=tab]{flex:1 0 0;min-width:max-content;white-space:nowrap;border:1px solid var(--line);border-radius:9px 9px 0 0;padding:10px 12px;margin:0;font-weight:600}
+#maint [role=tab]:focus-visible{outline:2px solid currentColor;outline-offset:-4px}
 #maint [role=tab][aria-selected=false]{background:var(--field);color:var(--text)}
 #maint [role=tab][aria-selected=true]{background:var(--accent);color:var(--ink);font-weight:700}
 #maint [role=tabpanel]{margin-top:0;border-top-left-radius:0}
@@ -541,7 +542,7 @@ def panel(version):
 #maint .file a{flex:1;overflow-wrap:anywhere}#maint p{line-height:1.5}
 </style>
 <div id="maint"><small>Installed vVERSION_NUMBER · FREE_SPACE GB free on the Pi</small> <a href="/api/maintenance/health" target="_blank" rel="noopener">View health log</a>
-<nav role="tablist" aria-label="Maintenance tasks"><button type="button" role="tab" id="m-tab-update" data-page="update" aria-controls="m-task-panel" aria-selected="true" tabindex="0">Updates</button><button type="button" role="tab" id="m-tab-backup" data-page="backup" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Full backup</button><button type="button" role="tab" id="m-tab-restore" data-page="restore" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Restore</button><button type="button" role="tab" id="m-tab-clean" data-page="clean" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Clean install</button><button type="button" role="tab" id="m-tab-keys" data-page="keys" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Signing keys</button></nav>
+<div role="tablist" aria-label="Maintenance tasks"><button type="button" role="tab" id="m-tab-update" data-page="update" aria-controls="m-task-panel" aria-selected="true" tabindex="0">Updates</button><button type="button" role="tab" id="m-tab-backup" data-page="backup" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Full backup</button><button type="button" role="tab" id="m-tab-restore" data-page="restore" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Restore</button><button type="button" role="tab" id="m-tab-clean" data-page="clean" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Clean install</button><button type="button" role="tab" id="m-tab-keys" data-page="keys" aria-controls="m-task-panel" aria-selected="false" tabindex="-1">Signing keys</button></div>
 <article id="m-task-panel" role="tabpanel" aria-labelledby="m-tab-update"><div id="m-update"><h3>GitHub updates</h3>
 <label>Public GitHub repository <input id="m-repo" placeholder="owner/repository" style="width:min(100%,26rem)"></label>
 <p><label><input type="checkbox" id="m-auto" checked> Check automatically for stable releases</label></p>

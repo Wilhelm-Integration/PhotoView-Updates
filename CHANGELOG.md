@@ -1,5 +1,9 @@
 # Changes
 
+## 0.9.33.121
+
+Maintenance now shows Updates, Full backup, Restore, Clean install and Signing keys in one compact horizontal row. On narrow screens, scroll sideways to reach all five tabs. The controls and confirmation steps are unchanged.
+
 ## 0.9.33.120
 
 Admins and Photo managers can review email attachments, signed-in uploads and local link submissions under **Import → Pending approval**. Import opens this tab when items are waiting unless you follow a direct link to another tab. The badge counts pending photos and videos and refreshes every 10 seconds while Import is visible.
