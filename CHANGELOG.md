@@ -1,5 +1,11 @@
 # Changes
 
+## 0.9.33.125
+
+- Playback > Settings now includes newly approved photos and videos in the slideshow by default. Turn this off to select future approvals manually in Images. Existing unticked files stay unticked. This applies to single and bulk approvals and automatically approved uploads, email and Drive imports.
+- Light mode creates full-resolution PNG previews for local HEIC and HEIF files using heif-convert. Originals stay in place. Files already converted to JPEG remain JPEG.
+- Startup preserves approved filenames with duplicate-name suffixes so playlist links survive a restart.
+
 ## 0.9.33.124
 
 - Google Drive imports MP4 and MOV under the configured video limit and converts HEIC and HEIF to JPEG. Activity shows totals and skipped filenames with reasons. You can retry imports and choose whether unlinking removes local data.

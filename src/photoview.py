@@ -20,7 +20,7 @@ import base64, re
 import threading, time, asyncio
 from urllib.parse import quote
 
-VERSION = "0.9.33.124"
+VERSION = "0.9.33.125"
 ROOT = Path(__file__).parent
 LOW_MEMORY = os.environ.get("PHOTOVIEW_PROFILE", "").strip() == "pi3" or (ROOT/".photoview-profile").is_file() and (ROOT/".photoview-profile").read_text().strip() == "pi3"
 BUILD_VERSION = VERSION + ("-light" if LOW_MEMORY else "")
@@ -1482,6 +1482,7 @@ def playback_state():
         try: default.update(json.loads(row['value']))
         except Exception: pass
     default.setdefault('image_quality','standard' if LOW_MEMORY else 'original')
+    default.setdefault('include_approved',True)
     default.setdefault('clock_background',True)
     default.setdefault('show_time',default.get('clock_format','off') in ('12','24'))
     default.setdefault('show_day',default.get('show_date') is True)
@@ -1713,6 +1714,7 @@ def migrate_approved_filenames():
             db.execute('BEGIN IMMEDIATE')
             rows=db.execute('SELECT id,sender,filename,stored_name FROM submissions WHERE state="approved"').fetchall()
             for row in rows:
+                if '/' in row['stored_name']:continue  # Already stored with a folder and collision-safe filename
                 owner=safe_user_folder(row['sender'])
                 source=(MEDIA/owner/Path(row['stored_name']).name).resolve()
                 if source.parent!=(MEDIA/owner).resolve() or not source.is_file(): continue
@@ -5206,6 +5208,7 @@ for(const folder of document.querySelectorAll('.folder-drop')){
 <label>Slide duration (seconds)<input id="interval" type="number" min="3" max="86400" value="{int(config['interval'])}"></label>
 <label>Transition<select id="transition">{effects}</select></label></div>
 <div class="play-checks"><label><input type="checkbox" id="show-year" {"checked" if config.get("show_year") else ""}> Show year on each slide</label>
+<label><input id="include-approved" type="checkbox" {"checked" if config['include_approved'] else ""}> Automatically include newly approved photos and videos in the slideshow</label>
 <label><input id="video-muted" type="checkbox" {"checked" if config['video_muted'] else ""}> Mute videos set to Default in preview and playback</label></div>
 <small>Photo dates use the camera timestamp, then the filename or file date. Recently added uses the import date when available.</small></div>
 <div class="play-group"><h3>Image quality</h3>
@@ -5676,15 +5679,27 @@ def database_preview(path:str,u=Depends(current_user)):
         raise HTTPException(404,'Media file not found')
     return browser_media(target)
 
+_heic_lock=threading.Lock()
 def browser_media(target):
     if target.suffix.lower() in ('.heic','.heif'):
-        if LOW_MEMORY:raise HTTPException(415,'Please convert HEIC photos to JPEG before uploading in Pi 3 mode.')
         converter=shutil.which('heif-convert')
         if not converter: raise HTTPException(415,'HEIC preview needs heif-convert on this Pi')
         cache=ROOT/'preview-cache'; cache.mkdir(exist_ok=True)
         rel=target.relative_to(MEDIA.resolve()).as_posix()
         key=sha256(f'{rel}:{target.stat().st_size}:{target.stat().st_mtime_ns}'.encode()).hexdigest()
-        converted=cache/f'database-{key}.jpg'
+        converted=cache/(f'database-{key}.png' if LOW_MEMORY else f'database-{key}.jpg')
+        if LOW_MEMORY and not converted.is_file():
+            import tempfile
+            with _heic_lock:
+                if not converted.is_file():
+                    with tempfile.TemporaryDirectory(dir=cache) as tmp:
+                        out=Path(tmp)/'photo.png'
+                        try:
+                            subprocess.run(['nice','-n','15','prlimit','--as=402653184','--fsize=67108864','--',converter,'--codec-threads','1','--tile-threads','1',str(target),str(out)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
+                        except subprocess.TimeoutExpired:raise HTTPException(504,'HEIC preview timed out')
+                        if not out.exists():out=next(iter(sorted(Path(tmp).glob('photo-*.png'))),out)
+                        if not out.exists() or not out.stat().st_size:raise HTTPException(415,'HEIC preview conversion failed')
+                        os.replace(out,converted)
         if not converted.is_file():
             temporary=cache/f'database-{key}-{token_urlsafe(6)}.jpg'
             try:
@@ -5695,7 +5710,7 @@ def browser_media(target):
             finally:
                 try: temporary.unlink(missing_ok=True)
                 except Exception: pass
-        return FileResponse(converted,media_type='image/jpeg',headers={'Cache-Control':'private, max-age=300','X-Content-Type-Options':'nosniff','Content-Disposition':'inline'})
+        return FileResponse(converted,media_type='image/png' if converted.suffix=='.png' else 'image/jpeg',headers={'Cache-Control':'private, max-age=300','X-Content-Type-Options':'nosniff','Content-Disposition':'inline'})
     return FileResponse(target,media_type=mimetypes.guess_type(target.name)[0] or 'application/octet-stream',headers={'Cache-Control':'private, max-age=300','X-Content-Type-Options':'nosniff','Content-Disposition':'inline'})
 
 @app.get('/api/database/metadata')
@@ -6024,7 +6039,7 @@ PLAYBACK_AUTOSAVE_HTML=AUTO_SAVE_SCRIPT+r'''<p id="playback-feedback"><span id="
    show_year:get('show-year').checked,clock_corner:root.querySelector('input[name=clock-corner]:checked').value,
    clock_background:get('clock-background').checked,show_time:get('show-time').checked,clock_format:get('hdmi-clock').value,clock_size:get('clock-size').value,date_size:get('date-size').value,
    show_day:get('show-day').checked,show_date:get('show-date').checked,interval:Number(get('interval').value),transition:get('transition').value,
-   image_quality:get('image-quality').value,video_muted:get('video-muted').checked}),
+   include_approved:get('include-approved').checked,image_quality:get('image-quality').value,video_muted:get('video-muted').checked}),
   write:async value=>{
    const r=await fetch('/api/playback/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value),keepalive:true,signal:AbortSignal.timeout(20000)});
    const data=await r.json();if(!r.ok)throw Error(r.status===401?'Sign in again.':typeof data.detail==='string'?data.detail:'Could not save playback settings.');
@@ -6205,6 +6220,9 @@ async def save_playback_settings(req:Request,u=Depends(require_media_manager)):
     quality=data.get('image_quality',old_config['image_quality'])
     if quality not in ('standard','high','original'):raise HTTPException(400,'Choose a valid image quality.')
     config['image_quality']=quality
+    config['include_approved']=data.get('include_approved',old_config['include_approved']) is True
+    if not config['include_approved'] and config['items'] is None:
+        config['items']=[item['path'] for item in media_items_in_folders(folders)]
     order=data.get('order',current_order(old_config))
     if not isinstance(order,str) or order not in ORDER_OPTIONS:raise HTTPException(400,'Choose a slideshow order')
     clock=data.get('clock_format',old_config.get('clock_format','off'))
@@ -6225,7 +6243,7 @@ async def save_playback_settings(req:Request,u=Depends(require_media_manager)):
     config.update(order=order,shuffle=order=='shuffle',show_year=bool(data.get('show_year',old_config.get('show_year',False))))
     if old_config.get('manual_order'): config['manual_order']=old_config['manual_order']
     if old_config.get('new_albums'):
-        if 'items' not in data:
+        if 'items' not in data and config['include_approved']:
             config['new_albums']=[a for a in old_config['new_albums'] if a.split('/')[0] in folders]
         elif order=='manual':
             config['manual_order']=[i['path'] for i in playback_items()[2]]
@@ -6777,10 +6795,10 @@ def approve_all_submissions(u=Depends(require_media_manager)):
             shutil.move(str(source),str(target)); moved.append((source,target,row))
         with connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            for album in sorted(new_albums):album_created(album,db)
+            for album in sorted(new_albums):approval_album(album,db)
             for source,target,row in moved:
                 cur=db.execute('UPDATE submissions SET state="approved",reviewed_by=?,stored_name=? WHERE id=? AND state="pending"',(u['username'],target.relative_to(MEDIA).as_posix(),row['id']))
-                if row['sender'].startswith('Drive_'):drive_select(db,target.relative_to(MEDIA).as_posix())
+                select_approved(db,target.relative_to(MEDIA).as_posix())
                 if cur.rowcount!=1: raise RuntimeError('A pending item changed while approval was in progress')
     except Exception as exc:
         for source,target,_ in reversed(moved):
@@ -6812,8 +6830,8 @@ def review_stored_submission(ident,state,actor):
         if source.exists(): source.unlink()
     stored_name=target.relative_to(MEDIA).as_posix() if state=='approved' else row['stored_name']
     with connect() as db:
-        if state=='approved' and is_new:album_created(folder,db)
-        if state=='approved' and row['sender'].startswith('Drive_'):drive_select(db,stored_name)
+        if state=='approved' and is_new:approval_album(folder,db)
+        if state=='approved':select_approved(db,stored_name)
         db.execute('UPDATE submissions SET state=?,reviewed_by=?,stored_name=? WHERE id=?',(state,actor,stored_name,ident))
     audit(actor,f'image_{state}',row['filename']+' from '+row['sender'])
     return {'ok':True,'state':state}
@@ -7051,9 +7069,17 @@ async def save_email_settings(req:Request,u=Depends(require_admin)):
         if previous.get('imap_host') not in (None,host) or previous.get('imap_user') not in (None,username): db.execute("DELETE FROM settings WHERE key='imap_uid_cursor'")
     audit(u['username'],'imap_settings_saved',username); return {'ok':True}
 
-def drive_select(db,stored):
+def approval_album(folder,db):
+    row=db.execute("SELECT value FROM settings WHERE key='playback_config'").fetchone()
+    if not row or json.loads(row[0]).get('include_approved',True):
+        album_created(folder,db)
+    else:
+        db.execute("INSERT OR REPLACE INTO album_priority(path) VALUES(?)",(folder.relative_to(MEDIA).as_posix(),))
+
+def select_approved(db,stored):
     row=db.execute("SELECT value FROM settings WHERE key='playback_config'").fetchone()
     cfg=json.loads(row[0]) if row else {}
+    if not cfg.get('include_approved',True):return
     top=stored.split('/')[0]
     if isinstance(cfg.get('folders'),list) and top not in cfg['folders']:
         if cfg.get('items') is None:
@@ -7078,7 +7104,7 @@ def save_mail_attachments(sender,msgid,files,approve,drive=False,drive_since="")
                     folder=MEDIA/safe_user_folder(sender)
                     if folder.is_symlink() or folder.resolve().parent!=MEDIA.resolve():
                         raise ValueError('Invalid sender folder')
-                    if not folder.exists():album_created(folder,db)
+                    if not folder.exists():approval_album(folder,db)
                     folder.mkdir(exist_ok=True)
                     target=unique_media_path(folder,name)
                     stored=target.relative_to(MEDIA).as_posix()
@@ -7097,7 +7123,7 @@ def save_mail_attachments(sender,msgid,files,approve,drive=False,drive_since="")
                            (sender,name,stored,received,'approved' if approve else 'pending',('drive-auto' if drive else 'email-auto') if approve else ''))
                 if drive:
                     db.execute("INSERT INTO settings(key,value) VALUES(?,1) ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1",('drive_total_'+drive,))
-                    if approve:drive_select(db,stored)
+                if approve:select_approved(db,stored)
     except Exception:
         for target in created: target.unlink(missing_ok=True)
         raise
